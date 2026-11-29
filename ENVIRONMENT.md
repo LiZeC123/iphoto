@@ -294,6 +294,33 @@ npm run typecheck / npm run build  PASS
 
 注意：`/thumb` 与 `/preview` 以哈希命名并以 `Cache-Control: immutable` 长期缓存，浏览器不会因服务端文件重建而失效——解码/缩略图逻辑变更后需要清一次浏览器缓存（本次即为此情况，代码不再自动处理缓存失效）。
 
+### 3.10 元数据提取子模块 `internal/metadata`（2026-11-29）
+
+新增一个自包含、只读的 PNG/JPEG 元数据提取库（方案见 [internal/metadata/DEV.md](internal/metadata/DEV.md)，用法见 [internal/metadata/README.md](internal/metadata/README.md)）。本轮**未接入**其它包（`timeparse` 等仍用现有实现），也没有新增 Go 依赖。
+
+```text
+gofmt -l internal/metadata   无输出
+go build ./...               PASS
+go vet ./...                 PASS
+go test ./...                PASS（新增 internal/metadata：32 个测试函数，语句覆盖 68.2%）
+```
+
+| 场景 | 结果 |
+|---|---|
+| PNG 结构枚举 | 11 个块（含未知 `abCd`、`IDAT`、`TRAILING`），`crc_ok`/`critical` 正确，`IDAT.Raw=nil` |
+| JPEG 结构枚举 | `SOI`→`EOI` + `TRAILING`；`SOS` 后含 `FF00`/`RST` 的熵数据被正确跳过 |
+| 截断/超长声明 | `errors.Is(err, ErrTruncated)`，不 panic；CRC 错误只标 `crc_ok=false` |
+| EXIF | IFD0 / ExifIFD / GPS / IFD1 缩略图 / MakerNote 原始字节；自引用 IFD 被 visited 拦住 |
+| XMP | 原始 XML + `encoding`/`packet_length`；UTF-16LE BOM 转 UTF-8 |
+| ICC | 多段 `APP2` 按 `seq` 拼接，header/tag table；缺段降级为块内 `error` |
+| IPTC | `0x0404` IRB → IIM dataset；二进制 dataset 输出 `value_hex` |
+| PNG 文本 | `tEXt` Latin-1→UTF-8、`zTXt`/`iTXt` 解压、`XML:com.adobe.xmp` 分派 |
+| 解压保护 | zlib 炸弹触发 `ErrDecompressLimit`，块内 `error` + `errors[]` |
+| Handler / 选项 | `WithHandler` 覆盖后内建处理器不再执行；`MaxChunkSize`/`CRCVerify`/`Printable` 生效 |
+| 无 EOI | `TRAILING` + `errors[]`；`EOI` 之后的尾部数据不算错误 |
+
+样本策略：全部夹具（PNG/JPEG/TIFF/ICC/IIM/IRB/zlib 炸弹）由测试代码现场构造，仓库不提交二进制图片；本轮未做真实图片黄金测试、`exiftool` 交叉验证与 fuzz，按用户安排后续视需要补充。
+
 ## 4. 操作步骤
 
 ```bash
