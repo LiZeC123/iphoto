@@ -30,8 +30,8 @@ import (
 	"iphoto/web"
 )
 
-// version 由构建时 -ldflags 覆盖。
-var version = "0.1.0-dev"
+// version 由构建时 -ldflags 覆盖；未注入时显示 dev，避免伪装成正式版本。
+var version = "dev"
 
 // profileVault 是隐藏图片模式的启动 profile；帮助信息不枚举该取值（HIDDEN.md）。
 const profileVault = "vault"

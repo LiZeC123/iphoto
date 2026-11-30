@@ -1,6 +1,18 @@
 SHELL := /bin/bash
 ENV := source scripts/env.sh
 
+# 版本号规则：
+#   - 命令行/环境变量 VERSION 优先（CI 会用 tag 传入，如 1.2.3）；
+#   - 否则取当前提交最近的 v* tag（去掉 v 前缀）；
+#   - 没有 tag 时用 dev，避免把本地构建伪装成某个正式版本。
+GIT_VERSION := $(shell git describe --tags --match 'v*' --dirty 2>/dev/null | sed 's/^v//')
+VERSION ?= $(if $(strip $(GIT_VERSION)),$(strip $(GIT_VERSION)),dev)
+# 允许 `make ... VERSION=` 这样显式传空值时仍然回退到 dev。
+ifeq ($(strip $(VERSION)),)
+override VERSION := dev
+endif
+LDFLAGS := -s -w -X main.version=$(VERSION)
+
 .DEFAULT_GOAL := help
 
 .PHONY: help env deps web-install web-build typecheck build run dev-backend dev-web test vet fmt verify release imeta clean clean-cache
@@ -24,7 +36,7 @@ typecheck: ## 前端类型检查
 	$(ENV) && cd web && npm run typecheck
 
 build: web-build ## 构建单二进制到 bin/iphoto（内含前端）
-	$(ENV) && go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o bin/iphoto ./cmd/app
+	$(ENV) && go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iphoto ./cmd/app
 
 run: build ## 构建并运行（library/runtime 落在项目根）
 	IPHOTO_BASE_DIR=$(CURDIR) ./bin/iphoto
@@ -53,15 +65,14 @@ verify: ## 一键验证开发环境（构建 + 启动 + 健康检查）
 imeta: ## 构建图片元数据查看工具到 bin/imeta
 	$(ENV) && go build -trimpath -o bin/imeta ./cmd/imeta
 
-release: web-build ## 交叉编译多平台单二进制到 dist/
+release: web-build ## 交叉编译三平台单二进制到 dist/（VERSION 可指定）
 	$(ENV) && mkdir -p dist
-	$(ENV) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/iphoto-darwin-arm64 ./cmd/app
-	$(ENV) && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/iphoto-darwin-amd64 ./cmd/app
-	$(ENV) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/iphoto-linux-amd64 ./cmd/app
-	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/iphoto-windows-amd64.exe ./cmd/app
+	$(ENV) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-darwin-arm64 ./cmd/app
+	$(ENV) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-linux-amd64 ./cmd/app
+	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-windows-amd64.exe ./cmd/app
 
 win: web-build ## 构建 Windows 平台单二进制到 dist/
-	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/iphoto-windows-amd64.exe ./cmd/app
+	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-windows-amd64.exe ./cmd/app
 
 install-win: ## 安装程序到目标路径
 	cp  dist/iphoto-windows-amd64.exe ~/Pictures/
