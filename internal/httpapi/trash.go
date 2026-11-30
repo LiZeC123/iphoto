@@ -27,7 +27,7 @@ func (h *handler) listTrash(w http.ResponseWriter, r *http.Request) {
 	h.ok(w, data)
 }
 
-type trashResult struct {
+type assetOpResult struct {
 	Hash  string `json:"hash"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
@@ -47,16 +47,16 @@ func (h *handler) restoreTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results := make([]trashResult, 0, len(body.Hashes))
+	results := make([]assetOpResult, 0, len(body.Hashes))
 	restored := 0
 	for _, hash := range body.Hashes {
 		a, err := h.opts.Store.GetAsset(r.Context(), hash)
 		if err != nil {
-			results = append(results, trashResult{Hash: hash, Error: "库内不存在"})
+			results = append(results, assetOpResult{Hash: hash, Error: "库内不存在"})
 			continue
 		}
 		if a.Status != "trashed" {
-			results = append(results, trashResult{Hash: hash, Error: "该图片不在回收站"})
+			results = append(results, assetOpResult{Hash: hash, Error: "该图片不在回收站"})
 			continue
 		}
 		ext := filepath.Ext(a.StorageName)
@@ -66,22 +66,22 @@ func (h *handler) restoreTrash(w http.ResponseWriter, r *http.Request) {
 		src := filepath.Join(h.opts.Paths.Trash, a.Hash+ext)
 		dst := h.opts.Paths.BlobPath(a.RelPath)
 		if _, statErr := os.Stat(src); statErr != nil {
-			results = append(results, trashResult{Hash: hash, Error: "回收站文件缺失，无法恢复"})
+			results = append(results, assetOpResult{Hash: hash, Error: "回收站文件缺失，无法恢复"})
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			results = append(results, trashResult{Hash: hash, Error: err.Error()})
+			results = append(results, assetOpResult{Hash: hash, Error: err.Error()})
 			continue
 		}
 		if err := os.Rename(src, dst); err != nil {
-			results = append(results, trashResult{Hash: hash, Error: "移回原路径失败: " + err.Error()})
+			results = append(results, assetOpResult{Hash: hash, Error: "移回原路径失败: " + err.Error()})
 			continue
 		}
 		if err := h.opts.Store.RestoreAsset(r.Context(), hash); err != nil {
-			results = append(results, trashResult{Hash: hash, Error: err.Error()})
+			results = append(results, assetOpResult{Hash: hash, Error: err.Error()})
 			continue
 		}
-		results = append(results, trashResult{Hash: hash, OK: true})
+		results = append(results, assetOpResult{Hash: hash, OK: true})
 		restored++
 	}
 	h.ok(w, map[string]any{"restored": restored, "results": results})

@@ -23,6 +23,12 @@ import (
 // newTestServer 构造一套完全位于临时目录的 store + handler，
 // 不读取项目里的 library/，也不依赖任何真实图片。
 func newTestServer(t *testing.T) (http.Handler, *store.Store, config.Paths) {
+	return newTestServerWithOptions(t, Options{})
+}
+
+// newTestServerWithOptions 与 newTestServer 相同，但允许调用方补充 Options
+// （例如 HiddenMode），Store/Paths/Logger 未提供时自动使用临时环境。
+func newTestServerWithOptions(t *testing.T, opts Options) (http.Handler, *store.Store, config.Paths) {
 	t.Helper()
 	root := t.TempDir()
 	st, err := store.Open(filepath.Join(root, "library.sqlite"))
@@ -31,12 +37,28 @@ func newTestServer(t *testing.T) (http.Handler, *store.Store, config.Paths) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	paths := config.Paths{Blobs: filepath.Join(root, "blobs")}
-	h := New(Options{
-		Store:  st,
-		Paths:  paths,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
+	paths := config.Paths{
+		Blobs:    filepath.Join(root, "blobs"),
+		Thumbs:   filepath.Join(root, "thumbs"),
+		Previews: filepath.Join(root, "previews"),
+		Trash:    filepath.Join(root, "trash"),
+		Exports:  filepath.Join(root, "exports"),
+	}
+	for _, dir := range []string{paths.Blobs, paths.Thumbs, paths.Previews, paths.Trash, paths.Exports} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("创建临时目录 %s: %v", dir, err)
+		}
+	}
+	if opts.Store == nil {
+		opts.Store = st
+	}
+	if opts.Paths.Blobs == "" {
+		opts.Paths = paths
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	h := New(opts)
 	return h, st, paths
 }
 

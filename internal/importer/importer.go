@@ -409,6 +409,9 @@ func (m *Manager) ingest(r *run, source, name, hash string, size int64, meta ass
 		switch {
 		case existing.Status == "trashed":
 			return m.recordResult(r, source, hash, "duplicate_skip", "回收站已有相同内容，已跳过")
+		case existing.Status == "hidden":
+			// 隐藏资产按普通重复跳过，且不回显原文件名，避免普通模式的导入报告暴露隐藏内容。
+			return m.recordResult(r, source, hash, "duplicate_skip", "库中已有相同内容，已跳过")
 		case existing.OriginalName == name:
 			return m.recordResult(r, source, hash, "duplicate_skip", "内容与文件名均相同，已跳过")
 		case mode == dupAutoSkip:

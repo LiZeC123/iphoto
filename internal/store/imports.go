@@ -158,7 +158,7 @@ func (s *Store) ListDuplicateItems(ctx context.Context, batchID int64) ([]Duplic
 		SELECT i.id, i.source_path, i.hash, a.original_name, a.size, a.taken_at
 		FROM import_items i
 		JOIN assets a ON a.hash = i.hash
-		WHERE i.batch_id = ? AND i.status = 'duplicate_pending'
+		WHERE i.batch_id = ? AND i.status = 'duplicate_pending' AND a.status <> 'hidden'
 		ORDER BY i.id`, batchID)
 	if err != nil {
 		return nil, fmt.Errorf("查询重复项: %w", err)

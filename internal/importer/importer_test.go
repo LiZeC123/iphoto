@@ -600,3 +600,68 @@ func TestManagerImportsVideo(t *testing.T) {
 	}
 	t.Fatal("视频缩略图未生成")
 }
+
+func TestImportSkipsHiddenDuplicate(t *testing.T) {
+	base := t.TempDir()
+	paths := testPaths(base)
+	if err := paths.Ensure(); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	st, err := store.Open(paths.DB)
+	if err != nil {
+		t.Fatalf("Open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	q := thumbs.New(paths, logger, 1)
+	qctx, cancelQueue := context.WithCancel(context.Background())
+	t.Cleanup(cancelQueue)
+	q.Start(qctx)
+
+	m := NewManager(st, paths, q, logger)
+	m.Workers = 1
+
+	src := filepath.Join(base, "src")
+	writePNG(t, filepath.Join(src, "hidden.png"), color.RGBA{R: 7, G: 8, B: 9, A: 255})
+
+	batchID, err := m.Start(src, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if snap := waitDone(t, m, batchID); snap.Imported != 1 {
+		t.Fatalf("首次导入 = %+v", snap)
+	}
+
+	ctx := context.Background()
+	page, err := st.ListAssets(ctx, store.AssetFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 {
+		t.Fatalf("assets = %d, want 1", page.Total)
+	}
+	hash := page.Items[0].Hash
+	if err := st.HideAsset(ctx, hash); err != nil {
+		t.Fatalf("HideAsset: %v", err)
+	}
+
+	if !m.WaitIdle(2 * time.Second) {
+		t.Fatal("等待上一批次结束超时")
+	}
+	batch2, err := m.Start(src, nil)
+	if err != nil {
+		t.Fatalf("第二次 Start: %v", err)
+	}
+	snap := waitDone(t, m, batch2)
+	if snap.Status != "done" || snap.Imported != 0 || snap.DuplicateSkipped != 1 || snap.DuplicatePending != 0 {
+		t.Fatalf("隐藏资产重导入应通用跳过: %+v", snap)
+	}
+	asset, err := st.GetAsset(ctx, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asset.Status != "hidden" {
+		t.Fatalf("重导入不应解除隐藏, status = %s", asset.Status)
+	}
+}

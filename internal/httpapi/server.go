@@ -31,6 +31,8 @@ type Options struct {
 	Importer *importer.Manager
 	Similar  *similar.Manager
 	Thumbs   *thumbs.Queue
+	// HiddenMode 来自启动参数 --profile=vault；只影响 health 下发给前端的 UI 开关。
+	HiddenMode bool
 	// Shutdown 由 main 注入，用于设置页的「关闭服务」按钮触发优雅退出。
 	Shutdown func()
 }
@@ -96,6 +98,11 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("POST /api/trash/restore", h.restoreTrash)
 	mux.HandleFunc("POST /api/trash/empty", h.emptyTrash)
 
+	mux.HandleFunc("GET /api/hidden", h.listHidden)
+	mux.HandleFunc("GET /api/hidden/months", h.hiddenMonths)
+	mux.HandleFunc("POST /api/hidden/hide", h.hideAssets)
+	mux.HandleFunc("POST /api/hidden/unhide", h.unhideAssets)
+
 	mux.HandleFunc("GET /api/time-rules", h.listTimeRules)
 	mux.HandleFunc("POST /api/time-rules", h.createTimeRule)
 	mux.HandleFunc("PATCH /api/time-rules/{id}", h.updateTimeRule)
@@ -152,6 +159,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 		"port":           config.Port,
 		"active_import":  active,
 		"ffmpeg":         media.FFmpegAvailable(),
+		"hidden_mode":    h.opts.HiddenMode,
 	})
 }
 

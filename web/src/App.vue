@@ -2,14 +2,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
-import { fetchHealth, type Health } from '@/api/health'
 import { tagsApi } from '@/api/tags'
 import type { Tag } from '@/api/types'
+import { ensureHealth, health, healthError, hiddenMode } from '@/state/session'
 import { sortTagsByRecent } from '@/utils/tagRecency'
 
 const route = useRoute()
 
-const nav = [
+const baseNav = [
   { to: '/', label: '图库' },
   { to: '/timeline', label: '时间线' },
   { to: '/similar', label: '相似图片' },
@@ -20,8 +20,18 @@ const nav = [
   { to: '/settings', label: '设置' },
 ]
 
-const health = ref<Health | null>(null)
-const healthError = ref('')
+// 隐藏图片入口位于「导入」与「回收站」之间，且只在 vault 启动模式下出现。
+const nav = computed(() => {
+  const items = [...baseNav]
+  if (!hiddenMode.value) return items
+  const trashIndex = items.findIndex((item) => item.to === '/trash')
+  items.splice(trashIndex < 0 ? items.length : trashIndex, 0, {
+    to: '/hidden',
+    label: '隐藏图片',
+  })
+  return items
+})
+
 const tags = ref<Tag[]>([])
 const sidebarTags = computed(() => sortTagsByRecent(tags.value).slice(0, 15))
 
@@ -42,11 +52,7 @@ watch(
 
 onMounted(async () => {
   void loadTags()
-  try {
-    health.value = await fetchHealth()
-  } catch (err) {
-    healthError.value = err instanceof Error ? err.message : String(err)
-  }
+  await ensureHealth()
 })
 </script>
 

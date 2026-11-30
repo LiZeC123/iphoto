@@ -9,6 +9,8 @@ export interface Health {
   runtime: string
   port: number
   ffmpeg: boolean
+  /** 由启动参数 --profile=vault 开启；只影响前端是否展示隐藏图片入口。 */
+  hidden_mode: boolean
 }
 
 export const fetchHealth = () => api.get<Health>('/health')

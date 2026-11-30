@@ -41,8 +41,8 @@ func (m *Manager) Rename(ctx context.Context, hash, newName string) (store.Asset
 	if err != nil {
 		return store.Asset{}, err
 	}
-	if asset.Status != "ready" {
-		return store.Asset{}, fmt.Errorf("%w: 当前状态为 %s，只有 ready 的图片可以重命名", ErrInvalidName, asset.Status)
+	if asset.Status != "ready" && asset.Status != "hidden" {
+		return store.Asset{}, fmt.Errorf("%w: 当前状态为 %s，只有 ready/hidden 的图片可以重命名", ErrInvalidName, asset.Status)
 	}
 
 	currentExt := filepath.Ext(asset.StorageName)

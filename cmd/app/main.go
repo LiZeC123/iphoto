@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -32,18 +33,40 @@ import (
 // version 由构建时 -ldflags 覆盖。
 var version = "0.1.0-dev"
 
+// profileVault 是隐藏图片模式的启动 profile；帮助信息不枚举该取值（HIDDEN.md）。
+const profileVault = "vault"
+
 func main() {
 	noBrowser := flag.Bool("no-browser", false, "启动后不自动打开浏览器")
 	noLocal := flag.Bool("no-local", false, "监听所有地址")
+	profile := flag.String("profile", "", "启动模式（默认为普通模式，仅接受预设值）")
 	flag.Parse()
 
-	if err := run(*noBrowser, *noLocal); err != nil {
+	hiddenMode, err := resolveProfile(*profile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "iphoto 启动失败: %v\n", err)
+		os.Exit(2)
+	}
+	if err := run(*noBrowser, *noLocal, hiddenMode); err != nil {
 		fmt.Fprintf(os.Stderr, "iphoto 启动失败: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(noBrowser, noLocal bool) error {
+// resolveProfile 把启动 profile 转换为是否启用隐藏图片功能。
+// 合法取值只有空字符串（普通模式）与 vault；错误信息不回显合法值。
+func resolveProfile(raw string) (bool, error) {
+	switch strings.TrimSpace(raw) {
+	case "":
+		return false, nil
+	case profileVault:
+		return true, nil
+	default:
+		return false, fmt.Errorf("未知的启动模式: %q", raw)
+	}
+}
+
+func run(noBrowser, noLocal, hiddenMode bool) error {
 	paths, err := config.Load()
 	if err != nil {
 		return err
@@ -59,7 +82,7 @@ func run(noBrowser, noLocal bool) error {
 	defer closeLog()
 	slog.SetDefault(logger)
 
-	logger.Info("iphoto 启动", "version", version, "base", paths.Base, "library", paths.Library, "runtime", paths.Runtime)
+	logger.Info("iphoto 启动", "version", version, "base", paths.Base, "library", paths.Library, "runtime", paths.Runtime, "hidden_mode", hiddenMode)
 	if !media.FFmpegAvailable() {
 		logger.Warn("未检测到 ffmpeg，视频缩略图将不可用（MP4 仍可导入与播放）")
 	}
@@ -92,15 +115,16 @@ func run(noBrowser, noLocal bool) error {
 	}
 
 	handler := httpapi.New(httpapi.Options{
-		Store:    st,
-		Paths:    paths,
-		Web:      web.Dist(),
-		Version:  version,
-		Logger:   logger,
-		Importer: manager,
-		Similar:  similarManager,
-		Thumbs:   queue,
-		Shutdown: requestShutdown,
+		Store:      st,
+		Paths:      paths,
+		Web:        web.Dist(),
+		Version:    version,
+		Logger:     logger,
+		Importer:   manager,
+		Similar:    similarManager,
+		Thumbs:     queue,
+		Shutdown:   requestShutdown,
+		HiddenMode: hiddenMode,
 	})
 
 	bindAddr := config.BindAddr

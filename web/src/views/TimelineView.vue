@@ -5,8 +5,11 @@ import { assetsApi } from '@/api/assets'
 import { errorMessage } from '@/api/settings'
 import type { Asset, MonthCount } from '@/api/types'
 import AssetGrid from '@/components/AssetGrid.vue'
+import AssetSelectionBar from '@/components/AssetSelectionBar.vue'
 import PageShell from '@/components/PageShell.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
+import { useAssetSelection } from '@/composables/useAssetSelection'
+import { hiddenMode } from '@/state/session'
 
 const PAGE_SIZE = 300
 
@@ -18,9 +21,20 @@ const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
 
 const viewerOpen = ref(false)
 const viewerIndex = ref(0)
+
+const {
+  selectable,
+  selected,
+  enter: enterSelection,
+  exit: exitSelection,
+  onPick,
+  selectAll,
+  clear: clearSelection,
+} = useAssetSelection(items)
 
 interface MonthNode {
   month: string
@@ -138,6 +152,20 @@ function onDeleted(hash: string): void {
   void loadMonths()
 }
 
+async function reloadAll(): Promise<void> {
+  await Promise.all([loadMonths(), load(true)])
+}
+
+function setNotice(message: string): void {
+  notice.value = message
+  error.value = ''
+}
+
+function setError(message: string): void {
+  error.value = message
+  notice.value = ''
+}
+
 onMounted(async () => {
   await Promise.all([loadMonths(), load(true)])
 })
@@ -147,20 +175,36 @@ onMounted(async () => {
   <PageShell title="时间线" :subtitle="subtitle">
     <div class="timeline-page">
       <div class="month-chips year-row">
-        <button type="button" class="chip" :class="{ active: !selectedYear }" @click="resetFilter">
-          全部
-        </button>
-        <button
-          v-for="node in years"
-          :key="node.year"
-          type="button"
-          class="chip"
-          :class="{ active: selectedYear === node.year }"
-          @click="selectYear(node.year)"
-        >
-          {{ node.year }} 年
-          <span class="chip-count">{{ node.count }}</span>
-        </button>
+        <div class="year-chips">
+          <button type="button" class="chip" :class="{ active: !selectedYear }" @click="resetFilter">
+            全部
+          </button>
+          <button
+            v-for="node in years"
+            :key="node.year"
+            type="button"
+            class="chip"
+            :class="{ active: selectedYear === node.year }"
+            @click="selectYear(node.year)"
+          >
+            {{ node.year }} 年
+            <span class="chip-count">{{ node.count }}</span>
+          </button>
+        </div>
+        <div class="year-actions">
+          <button
+            v-if="!selectable"
+            class="btn btn-primary"
+            title="进入选择模式；点击缩略图选择，按住 Shift 连选"
+            @click="enterSelection"
+          >
+            选择
+          </button>
+          <template v-else>
+            <button class="btn" :disabled="loading" @click="selectAll">全选</button>
+            <button class="btn" @click="exitSelection">退出选择</button>
+          </template>
+        </div>
       </div>
 
       <div v-if="activeYear" class="month-chips month-row">
@@ -190,8 +234,16 @@ onMounted(async () => {
       </p>
 
       <p v-if="error" class="banner error">{{ error }}</p>
+      <p v-if="notice" class="banner">{{ notice }}</p>
 
-      <AssetGrid :items="items" @open="openViewer" @load-more="loadMore">
+      <AssetGrid
+        :items="items"
+        :selectable="selectable"
+        :selected="selected"
+        @open="openViewer"
+        @pick="onPick"
+        @load-more="loadMore"
+      >
         <template #empty>
           <div class="empty">
             <strong>没有可展示的文件</strong>
@@ -209,6 +261,18 @@ onMounted(async () => {
         <span v-else-if="items.length" class="dim">已加载全部 {{ total }} 个文件</span>
       </div>
 
+      <AssetSelectionBar
+        v-if="selectable"
+        :selected="selected"
+        mode="library"
+        :hidden-mode="hiddenMode"
+        @reload="reloadAll"
+        @exit="exitSelection"
+        @clear="clearSelection"
+        @notice="setNotice"
+        @error="setError"
+      />
+
       <PhotoViewer
         :assets="items"
         :start-index="viewerIndex"
@@ -223,7 +287,27 @@ onMounted(async () => {
 
 <style scoped>
 .year-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 8px;
   margin-bottom: 8px;
+}
+
+/* 年份区域独立收缩/换行，右侧按钮固定宽度，年份再多也不会盖住按钮。 */
+.year-chips {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.year-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .month-row {

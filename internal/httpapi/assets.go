@@ -22,6 +22,20 @@ var allowedStatuses = map[string]bool{
 	"importing": true, "ready": true, "trashed": true, "missing": true,
 }
 
+// errHiddenAsset 表示对隐藏图片执行了删除；必须先解除隐藏。
+var errHiddenAsset = errors.New("隐藏图片不可删除，请先解除隐藏")
+
+// assetViewable 判断资产是否允许读取原图/预览/元数据。
+// hidden 需要放行：隐藏页的缩略图与查看器依赖这些接口。
+func assetViewable(status string) bool {
+	switch status {
+	case "ready", "missing", "hidden":
+		return true
+	default:
+		return false
+	}
+}
+
 // listAssets 支持 q / tag / untagged / status / from / to / sort / page / page_size。
 func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -189,6 +203,10 @@ func (h *handler) deleteAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.trashAsset(r.Context(), a); err != nil {
+		if errors.Is(err, errHiddenAsset) {
+			h.fail(w, http.StatusConflict, err.Error())
+			return
+		}
 		h.fail(w, http.StatusInternalServerError, "移入回收站失败: "+err.Error())
 		return
 	}
@@ -235,6 +253,10 @@ func (h *handler) batchDelete(w http.ResponseWriter, r *http.Request) {
 
 // trashAsset 把物理文件移动到 runtime/trash/<hash>.<ext> 并软删除记录。
 func (h *handler) trashAsset(ctx context.Context, a store.Asset) error {
+	// 隐藏图片只能先解除隐藏再删除（HIDDEN.md）。
+	if a.Status == "hidden" {
+		return errHiddenAsset
+	}
 	if a.Status == "trashed" {
 		return nil
 	}
@@ -270,7 +292,7 @@ func (h *handler) assetFile(w http.ResponseWriter, r *http.Request) {
 		h.assetError(w, err)
 		return
 	}
-	if a.Status != "ready" && a.Status != "missing" {
+	if !assetViewable(a.Status) {
 		h.fail(w, http.StatusNotFound, "图片当前不可用（状态 "+a.Status+"）")
 		return
 	}
@@ -307,7 +329,7 @@ func (h *handler) assetThumb(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// 缩略图不存在时排队生成，本次返回 404，前端显示占位符。
 		if a, getErr := h.opts.Store.GetAsset(r.Context(), hash); getErr == nil {
-			if a.Status == "ready" && h.opts.Thumbs != nil {
+			if assetViewable(a.Status) && h.opts.Thumbs != nil {
 				h.opts.Thumbs.Enqueue(a.Hash, a.RelPath)
 			}
 		}

@@ -1,11 +1,20 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { ensureHealth } from '@/state/session'
+
 // 页面级懒加载（dev.md 12.2）。
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'gallery', component: () => import('@/views/GalleryView.vue') },
     { path: '/timeline', name: 'timeline', component: () => import('@/views/TimelineView.vue') },
+    {
+      // 仅 --profile=vault 可进入；普通模式手输 URL 也会被重定向回图库。
+      path: '/hidden',
+      name: 'hidden',
+      component: () => import('@/views/HiddenView.vue'),
+      beforeEnter: async () => ((await ensureHealth()) ? true : { path: '/' }),
+    },
     { path: '/similar', name: 'similar', component: () => import('@/views/SimilarView.vue') },
     { path: '/albums', name: 'albums', component: () => import('@/views/AlbumsView.vue') },
     {

@@ -5,6 +5,7 @@ import type { SlideData } from 'photoswipe'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { assetsApi } from '@/api/assets'
+import { hiddenApi } from '@/api/hidden'
 import { errorMessage } from '@/api/settings'
 import { tagsApi } from '@/api/tags'
 import type { Asset } from '@/api/types'
@@ -13,11 +14,21 @@ import TagSelector from '@/components/TagSelector.vue'
 import { formatBytes, formatDate } from '@/utils/format'
 import { isVideoAsset, needsDisplayProxy } from '@/utils/media'
 
-const props = defineProps<{ assets: Asset[]; startIndex: number; open: boolean }>()
+const props = withDefaults(
+  defineProps<{
+    assets: Asset[]
+    startIndex: number
+    open: boolean
+    /** hidden：隐藏页查看器，删除按钮与 G 快捷键改为「解除隐藏」。 */
+    mode?: 'normal' | 'hidden'
+  }>(),
+  { mode: 'normal' },
+)
 const emit = defineEmits<{
   close: []
   updated: [asset: Asset]
   deleted: [hash: string]
+  unhidden: [hash: string]
 }>()
 
 const currentIndex = ref(0)
@@ -44,6 +55,7 @@ let suppressClose = false
 
 const current = computed<Asset | null>(() => props.assets[currentIndex.value] ?? null)
 const isCurrentVideo = computed(() => isVideoAsset(current.value))
+const isHiddenMode = computed(() => props.mode === 'hidden')
 const dimensions = computed(() => {
   const asset = current.value
   if (!asset || asset.width == null || asset.height == null) return '—'
@@ -374,7 +386,7 @@ async function reveal(): Promise<void> {
 
 async function remove(): Promise<void> {
   const asset = current.value
-  if (!asset || deleting.value) return
+  if (!asset || deleting.value || isHiddenMode.value) return
   deleting.value = true
   error.value = ''
   notice.value = ''
@@ -392,7 +404,29 @@ async function remove(): Promise<void> {
   }
 }
 
-// ---- 键盘快捷键：A 上一张 / D 下一张 / W 放大 / S 缩小 / Q 退出 / E 元数据 / G 删除 ----
+// 隐藏页：G 与按钮都执行解除隐藏，成功后按「删除后切下一张」的同一套逻辑回退。
+async function unhide(): Promise<void> {
+  const asset = current.value
+  if (!asset || deleting.value) return
+  deleting.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await hiddenApi.unhide([asset.hash])
+    const failure = res.results.find((item) => !item.ok)
+    if (failure) throw new Error(failure.error ?? '解除隐藏失败')
+    const hasNext = currentIndex.value < props.assets.length - 1
+    if (hasNext) pendingIndex.value = currentIndex.value
+    emit('unhidden', asset.hash)
+    if (!hasNext) pswp?.close()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    deleting.value = false
+  }
+}
+
+// ---- 键盘快捷键：A 上一张 / D 下一张 / W 放大 / S 缩小 / Q 退出 / E 元数据 / G 删除或解除隐藏 ----
 
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -438,10 +472,11 @@ function onKeydown(event: KeyboardEvent): void {
       metadataOpen.value = true
       break
     case 'g':
-      // 屏蔽长按产生的重复事件，避免连续删除多张。
+      // 屏蔽长按产生的重复事件，避免连续删除/解除隐藏多张。
       if (event.repeat) return
       event.preventDefault()
-      void remove()
+      if (isHiddenMode.value) void unhide()
+      else void remove()
       break
     default:
       break
@@ -548,6 +583,10 @@ onBeforeUnmount(destroy)
         <p v-if="isCurrentVideo" class="hint dim">
           视频直接在本页播放（可拖动进度）。若浏览器不支持该编码，可用「在文件浏览器中显示」交给系统播放器。
         </p>
+        <p v-else-if="isHiddenMode" class="hint dim shortcuts">
+          快捷键：<kbd>A</kbd> 上一张 · <kbd>D</kbd> 下一张 · <kbd>W</kbd> 放大 · <kbd>S</kbd> 缩小 ·
+          <kbd>Q</kbd> 退出 · <kbd>E</kbd> 元数据 · <kbd>G</kbd> 解除隐藏
+        </p>
         <p v-else class="hint dim shortcuts">
           快捷键：<kbd>A</kbd> 上一张 · <kbd>D</kbd> 下一张 · <kbd>W</kbd> 放大 · <kbd>S</kbd> 缩小 ·
           <kbd>Q</kbd> 退出 · <kbd>E</kbd> 元数据 · <kbd>G</kbd> 删除当前图片
@@ -566,7 +605,15 @@ onBeforeUnmount(destroy)
           <button class="btn btn-sm" type="button" :disabled="revealing" @click="reveal">
             {{ revealing ? '打开中…' : '在文件浏览器中显示' }}
           </button>
-          <button class="btn btn-danger btn-sm" :disabled="deleting" @click="remove">
+          <button
+            v-if="isHiddenMode"
+            class="btn btn-primary btn-sm"
+            :disabled="deleting"
+            @click="unhide"
+          >
+            {{ deleting ? '处理中…' : '解除隐藏（G）' }}
+          </button>
+          <button v-else class="btn btn-danger btn-sm" :disabled="deleting" @click="remove">
             {{ deleting ? '处理中…' : '移入回收站' }}
           </button>
         </div>

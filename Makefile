@@ -29,6 +29,9 @@ build: web-build ## 构建单二进制到 bin/iphoto（内含前端）
 run: build ## 构建并运行（library/runtime 落在项目根）
 	IPHOTO_BASE_DIR=$(CURDIR) ./bin/iphoto
 
+run-vault: build ## 构建并以vault模式运行（library/runtime 落在项目根）
+	IPHOTO_BASE_DIR=$(CURDIR) ./bin/iphoto --profile=vault
+
 dev-backend: ## 开发模式跑后端（不打开浏览器，library 落在项目根）
 	$(ENV) && IPHOTO_BASE_DIR=$(CURDIR) go run ./cmd/app -no-browser
 

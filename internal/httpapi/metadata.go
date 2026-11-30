@@ -25,7 +25,7 @@ func (h *handler) assetMetadata(w http.ResponseWriter, r *http.Request) {
 		h.assetError(w, err)
 		return
 	}
-	if a.Status != "ready" && a.Status != "missing" {
+	if !assetViewable(a.Status) {
 		h.fail(w, http.StatusNotFound, "图片当前不可用（状态 "+a.Status+"）")
 		return
 	}
