@@ -65,6 +65,7 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/assets/{hash}/file", h.assetFile)
 	mux.HandleFunc("GET /api/assets/{hash}/thumb", h.assetThumb)
 	mux.HandleFunc("GET /api/assets/{hash}/preview", h.assetPreview)
+	mux.HandleFunc("GET /api/assets/{hash}/metadata", h.assetMetadata)
 
 	mux.HandleFunc("GET /api/assets/{hash}/tags", h.assetTags)
 

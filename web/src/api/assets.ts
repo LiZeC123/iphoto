@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { Asset, AssetDetail, AssetPage, MonthCount } from './types'
+import type { Asset, AssetDetail, AssetPage, MetadataReport, MonthCount } from './types'
 
 export interface AssetQuery {
   q?: string
@@ -30,6 +30,7 @@ export const assetsApi = {
   rename: (hash: string, name: string) => api.post<Asset>(`/assets/${hash}/rename`, { name }),
   reveal: (hash: string) => api.post<{ path: string }>(`/assets/${hash}/reveal`, {}),
   remove: (hash: string) => api.delete<{ hash: string; status: string }>(`/assets/${hash}`),
+  metadata: (hash: string) => api.get<MetadataReport>(`/assets/${hash}/metadata`),
   batchExport: (hashes: string[], subdir: string) =>
     api.post<{
       exported: number

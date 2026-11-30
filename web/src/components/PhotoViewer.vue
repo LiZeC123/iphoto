@@ -8,6 +8,7 @@ import { assetsApi } from '@/api/assets'
 import { errorMessage } from '@/api/settings'
 import { tagsApi } from '@/api/tags'
 import type { Asset } from '@/api/types'
+import MetadataOverlay from '@/components/MetadataOverlay.vue'
 import TagSelector from '@/components/TagSelector.vue'
 import { formatBytes, formatDate } from '@/utils/format'
 import { isVideoAsset, needsDisplayProxy } from '@/utils/media'
@@ -34,6 +35,8 @@ const assetTags = ref<string[]>([])
 const tagsBusy = ref(false)
 // 删除后等待父组件更新列表，再按目标下标重新打开查看器。
 const pendingIndex = ref<number | null>(null)
+// 元数据覆盖层：按 E 打开，独立于 PhotoSwipe 的图片显示层。
+const metadataOpen = ref(false)
 
 let pswp: PhotoSwipe | null = null
 // 程序内部重建查看器（如删除后切到下一张）时抑制 close 事件，避免父组件误关。
@@ -51,6 +54,7 @@ const dimensions = computed(() => {
 watch(
   () => current.value?.hash ?? '',
   () => {
+    metadataOpen.value = false
     const asset = current.value
     note.value = asset?.note ?? ''
     override.value = asset?.taken_at_override ? asset.taken_at_override.slice(0, 16) : ''
@@ -94,8 +98,12 @@ async function applyTags(next: string[]): Promise<void> {
 watch(
   () => props.open,
   (open) => {
-    if (open) openViewer()
-    else if (pswp) pswp.close()
+    if (open) {
+      openViewer()
+    } else {
+      metadataOpen.value = false
+      if (pswp) pswp.close()
+    }
   },
   { immediate: true },
 )
@@ -272,6 +280,7 @@ function syncVideoMode(): void {
 }
 
 function destroy(): void {
+  metadataOpen.value = false
   pauseAllVideos()
   if (!pswp) return
   const instance = pswp
@@ -383,7 +392,7 @@ async function remove(): Promise<void> {
   }
 }
 
-// ---- 键盘快捷键：A 上一张 / D 下一张 / W 放大 / S 缩小 / Q 退出 / G 删除 ----
+// ---- 键盘快捷键：A 上一张 / D 下一张 / W 放大 / S 缩小 / Q 退出 / E 元数据 / G 删除 ----
 
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -394,6 +403,8 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.open || !pswp || pswp.isDestroying) return
+  // 元数据覆盖层打开时由它自己的捕获阶段监听器处理按键。
+  if (metadataOpen.value) return
   if (event.defaultPrevented || event.isComposing) return
   if (event.metaKey || event.ctrlKey || event.altKey) return
   if (isTypingTarget(event.target)) return
@@ -419,6 +430,12 @@ function onKeydown(event: KeyboardEvent): void {
     case 'q':
       event.preventDefault()
       pswp.close()
+      break
+    case 'e':
+      // 屏蔽长按产生的重复事件，避免关闭后又立即打开。
+      if (event.repeat) return
+      event.preventDefault()
+      metadataOpen.value = true
       break
     case 'g':
       // 屏蔽长按产生的重复事件，避免连续删除多张。
@@ -533,7 +550,7 @@ onBeforeUnmount(destroy)
         </p>
         <p v-else class="hint dim shortcuts">
           快捷键：<kbd>A</kbd> 上一张 · <kbd>D</kbd> 下一张 · <kbd>W</kbd> 放大 · <kbd>S</kbd> 缩小 ·
-          <kbd>Q</kbd> 退出 · <kbd>G</kbd> 删除当前图片
+          <kbd>Q</kbd> 退出 · <kbd>E</kbd> 元数据 · <kbd>G</kbd> 删除当前图片
         </p>
 
         <p v-if="error" class="banner error">{{ error }}</p>
@@ -542,6 +559,9 @@ onBeforeUnmount(destroy)
         <div class="toolbar">
           <button class="btn btn-primary btn-sm" :disabled="saving" @click="save">
             {{ saving ? '保存中…' : '保存' }}
+          </button>
+          <button class="btn btn-sm" type="button" @click="metadataOpen = true">
+            元数据（E）
           </button>
           <button class="btn btn-sm" type="button" :disabled="revealing" @click="reveal">
             {{ revealing ? '打开中…' : '在文件浏览器中显示' }}
@@ -553,6 +573,8 @@ onBeforeUnmount(destroy)
       </div>
     </div>
   </Teleport>
+
+  <MetadataOverlay :open="metadataOpen" :asset="current" @close="metadataOpen = false" />
 </template>
 
 <style scoped>

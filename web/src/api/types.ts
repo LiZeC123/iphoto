@@ -194,3 +194,98 @@ export interface VerifyReport {
   hashed: number
   duration_ms: number
 }
+
+/** internal/metadata.Report 的 JSON 形状；当前仅 PNG/JPEG 会产生该报告。 */
+export interface MetadataReport {
+  format: string
+  file_size: number
+  chunks: MetadataChunk[]
+  errors: MetadataError[]
+}
+
+export interface MetadataChunk {
+  type: string
+  offset: number
+  length: number
+  recognized_as: string | null
+  data?: unknown
+  raw_hex?: string
+  raw_truncated?: boolean
+  printable?: string
+  error?: string
+  /** 仅 PNG。 */
+  crc_ok?: boolean
+  /** 仅 PNG。 */
+  critical?: boolean
+}
+
+export interface MetadataError {
+  chunk_offset: number
+  stage: string
+  message: string
+}
+
+export interface MetadataExif {
+  byte_order: string
+  ifd0: Record<string, unknown> | null
+  exif_ifd: Record<string, unknown> | null
+  gps_ifd: Record<string, unknown> | null
+  interop_ifd: Record<string, unknown> | null
+  ifd1?: Record<string, unknown>
+  makernote?: { length: number; raw_hex: string; raw_truncated?: boolean }
+  thumbnail?: { offset: number; length: number }
+}
+
+export interface MetadataXMP {
+  encoding: string
+  packet_length: number
+  xml: string
+}
+
+export interface MetadataICC {
+  header: {
+    profile_size: number
+    cmm: string
+    version: string
+    device_class: string
+    color_space: string
+    pcs: string
+    rendering_intent: number
+    creator: string
+  }
+  tags: MetadataICCTag[]
+  segments?: number
+}
+
+export interface MetadataICCTag {
+  signature: string
+  offset: number
+  size: number
+}
+
+export interface MetadataIPTC {
+  datasets: MetadataIPTCDataset[]
+}
+
+export interface MetadataIPTCDataset {
+  record: number
+  dataset: number
+  id: string
+  name?: string
+  length: number
+  value?: string
+  value_hex?: string
+}
+
+export interface MetadataPNGText {
+  keyword: string
+  text: string
+  compressed: boolean
+  language_tag?: string
+  translated_keyword?: string
+}
+
+export interface MetadataCOM {
+  text: string
+  encoding: string
+}

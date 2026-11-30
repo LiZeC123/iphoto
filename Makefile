@@ -3,7 +3,7 @@ ENV := source scripts/env.sh
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env deps web-install web-build typecheck build run dev-backend dev-web test vet fmt verify release timecheck clean clean-cache
+.PHONY: help env deps web-install web-build typecheck build run dev-backend dev-web test vet fmt verify release imeta clean clean-cache
 
 help: ## 列出可用目标
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -47,8 +47,8 @@ fmt: ## 格式化 Go 代码（不触碰 .cache 内的模块缓存）
 verify: ## 一键验证开发环境（构建 + 启动 + 健康检查）
 	$(ENV) && bash scripts/verify-env.sh
 
-timecheck: ## 构建时间解析预检工具到 bin/iphoto-timecheck
-	$(ENV) && go build -trimpath -o bin/iphoto-timecheck ./cmd/timecheck
+imeta: ## 构建图片元数据查看工具到 bin/imeta
+	$(ENV) && go build -trimpath -o bin/imeta ./cmd/imeta
 
 release: web-build ## 交叉编译多平台单二进制到 dist/
 	$(ENV) && mkdir -p dist

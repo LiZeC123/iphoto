@@ -14,7 +14,7 @@
 - **导入**：递归扫描、SHA-256 去重、CAS 两级目录、复制后大小校验、3 worker 并发、批次串行、取消、重复项（跳过/替换）、CSV 报告、启动时修复中断导入；**不支持的文件会被显式报告**（总数、按后缀计数、最多 100 个文件明细，CSV 同步）。支持 jpg/jpeg/png/gif/webp/bmp/tif/tiff/avif/heic/heif 与 mp4。
 - **手机导入（PhoneDock）**：局域网内的手机装上 PhoneDock 后，在导入页填地址 + 4 位 Token 即可拉取相册；设备按「厂商+型号」识别，首次全量、之后按 `GENERATION_MODIFIED` 水位增量；同步账本保证取消/重扫不重复传输，失败项自动重试；手机侧只读，删除不影响库内图片。
 - **浏览**：图库网格（按行虚拟滚动）、文件名/描述/**标签**搜索（支持 `AND`/`OR`/`NOT`、括号、引号短语与 `name:`/`note:`/`tag:` 字段前缀）、年月范围筛选、排序、**滚动到底部自动加载**。
-- **查看**：PhotoSwipe 查看器、上一张/下一张、**进一步放大（右上角工具栏 `−` / `+` / `1:1`）**、快捷键（`A` 上一张、`D` 下一张、`W` 放大、`S` 缩小、`Q` 退出、`G` 删除）、详情侧栏（备注、拍摄时间覆盖、**重命名（同步数据库与文件）**、**在系统文件浏览器中显示**、删除后**自动切到下一张**，最后一张删除后退出）；TIFF 与 HEIC/HEIF 由服务端转成 JPEG 预览后显示（AVIF 浏览器原生支持）。
+- **查看**：PhotoSwipe 查看器、上一张/下一张、**进一步放大（右上角工具栏 `−` / `+` / `1:1`）**、快捷键（`A` 上一张、`D` 下一张、`W` 放大、`S` 缩小、`Q` 退出、`E` 查看元数据、`G` 删除）、详情侧栏（备注、拍摄时间覆盖、**重命名（同步数据库与文件）**、**在系统文件浏览器中显示**、删除后**自动切到下一张**，最后一张删除后退出）；TIFF 与 HEIC/HEIF 由服务端转成 JPEG 预览后显示（AVIF 浏览器原生支持）。
 - **视频（MVP）**：mp4 原文件入库（哈希/校验/导出/回收站与图片一致），查看器内用原生 `<video>` 播放（支持 Range 拖动）；网格缩略图由 ffmpeg 抽帧（可选依赖，未安装时占位）；视频不参与相似图片检测，MKV 等容器仍按「不支持」报告。
 - **时间线**：按年/月两行聚合导航（选项数从 m×n 降为 m+n），点击年或年月筛选。
 - **标签**：标签搜索、首项固定「未标记任何标签」快速排查漏标、重命名/删除、批量打标签、标签筛选、侧边栏快捷入口。
@@ -45,6 +45,7 @@ iphoto/
 ├── ENVIRONMENT.md             # 环境、权限与验证记录
 ├── Makefile                   # 构建/运行/自检入口
 ├── cmd/app/main.go            # 启动：目录 → 日志 → DB → 修复 → HTTP
+├── cmd/imeta/main.go          # 独立元数据查看 CLI（构建产物 bin/imeta）
 ├── internal/
 │   ├── config/                # 端口、目录常量与路径解析
 │   ├── logging/               # slog + 按大小滚动
@@ -54,11 +55,12 @@ iphoto/
 │   ├── search/                # 图库搜索表达式解析（AND/OR/NOT/括号/字段前缀）
 │   ├── similar/               # 相似图片检测：dHash、指纹缓存、相邻比对
 │   ├── timeparse/             # EXIF → 文件名规则 → mtime → 导入时间
+│   ├── metadata/              # PNG/JPEG 容器结构与 EXIF/XMP/ICC/IPTC 提取
 │   ├── thumbs/                # 缩略图后台队列
 │   ├── maintenance/           # 启动时中断修复
 │   └── httpapi/               # 全部 /api 路由 + SPA 托管
 ├── web/
-│   ├── src/components/        # AssetGrid（虚拟滚动+自动加载）、PhotoViewer、AssetThumb、UnsupportedReport、PhoneImportPanel
+│   ├── src/components/        # AssetGrid（虚拟滚动+自动加载）、PhotoViewer、MetadataOverlay、AssetThumb、UnsupportedReport、PhoneImportPanel
 │   ├── src/views/             # 图库/时间线/相似图片/相册/详情/标签/导入/回收站/设置
 │   └── dist/.gitkeep          # 占位；make web-build 生成真实产物
 └── scripts/{env,verify-env}.sh
@@ -149,19 +151,21 @@ Token 以明文保存在 `library.sqlite` 的 `phone_devices.token`（局域网�
 - 连续相似的图片归为一组；组数达到 100 时提前停止并返回。
 - 结果按组展示缩略图、拍摄时间与相邻距离；点击缩略图查看原图；勾选后「删除所选」移入回收站（默认全部保留）。
 
-## 导入前预检时间解析
+## 查看图片元数据（imeta）
 
-在正式导入前，可以用小工具确认每个文件最终会被解析成什么时间（与导入使用完全相同的规则和扫描过滤）：
+`imeta` 是一个独立 CLI，直接复用 `internal/metadata`，读取 PNG/JPEG 的容器结构、EXIF、XMP、ICC、IPTC 与 PNG 文本块：
 
 ```bash
-make timecheck
-./bin/iphoto-timecheck -db library/library.sqlite /path/to/photos
-# JSON 输出： ./bin/iphoto-timecheck -db library/library.sqlite -json /path/to/photos
+make imeta
+./bin/imeta /path/to/photo.jpg          # 人类可读摘要
+./bin/imeta -json /path/to/photo.jpg    # 完整 JSON 报告
+./bin/imeta /path/to/photos             # 递归解析目录下所有 PNG/JPEG
 ```
 
-- 规则从 `library.sqlite` 的 `time_parse_rules`（enabled=1）读取；数据库不存在时回退到内置规则并给出提示。
-- 输出列：解析时间、来源（`exif:*` / `filename_rule:<id>` / `file_mtime` / `import`）、文件名。
-- 来源为 `import` 的行会标 `⚠`，并在末尾汇总，提示这些图片会兜底到导入时间（通常意味着需要补规则）。
+- 目录模式按魔数识别图片，不依赖扩展名；其它文件计入「跳过」，隐藏文件/目录与符号链接不参与。
+- 支持 `-max-chunk-size`、`-decompress-limit`、`-no-crc`、`-no-printable`、`-timeout`。
+- 退出码：`0` 全部成功；`1` 有文件解析失败；`2` 参数错误。
+- 查看器内按 `E` 也可以在页面中打开同样的元数据报告；当前仅 PNG/JPEG 支持，其它格式会显示明确提示。
 
 ## 常用命令
 
@@ -171,7 +175,7 @@ make timecheck
 | `make dev-backend` / `make dev-web` | 分离开发模式 |
 | `make typecheck` / `make test` / `make vet` / `make fmt` | 质量检查 |
 | `make verify` | 一键环境自检（构建 + 启动 + 健康检查） |
-| `make timecheck` | 构建时间解析预检工具 `bin/iphoto-timecheck` |
+| `make imeta` | 构建图片元数据查看工具 `bin/imeta` |
 | `make release` | 交叉编译 darwin(arm64/amd64)、linux、windows 到 `dist/` |
 | `make clean` / `make clean-cache` | 清理产物 / 清理工具链缓存 |
 

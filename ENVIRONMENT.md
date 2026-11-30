@@ -69,7 +69,6 @@ make build            PASS → bin/iphoto（约 11MB，内嵌前端）
 | 时间规则 | 新建→测试正则→禁用→删除 |
 | 完整性校验 | 缺失文件标记 `missing`、孤儿文件识别、可选重算 SHA-256 |
 | 交叉编译 | `CGO_ENABLED=0 GOOS=windows` 构建通过 |
-| 时间预检 CLI | `iphoto-timecheck` 文本/JSON 输出、无数据库回退内置规则均正常 |
 | 导出限制 | `subdir` 必填且禁止路径分隔符；只写入 `runtime/exports/<subdir>` |
 
 ### 3.3 M5 扩展功能复验（2026-11-23）
