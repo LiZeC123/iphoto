@@ -151,6 +151,17 @@ func (e *extractor) dispatchPNG(c Chunk) (string, any, error) {
 			return "xmp", data, err
 		}
 		return "pngtext", txt.data(), nil
+	case "rMSt":
+		content, encoding := decodeText(c.Raw)
+		txt := &pngText{
+			Keyword:           "Msg",
+			Text:              content,
+			LanguageTag:       encoding,
+			TranslatedKeyword: "内嵌消息",
+			KeywordValid:      true,
+			KeywordLen:        3,
+		}
+		return "pngtext", txt.data(), nil
 	case "iCCP":
 		_, profile, err := parseICCPChunk(c.Raw, e.cfg.decompressLimit)
 		if err != nil {
