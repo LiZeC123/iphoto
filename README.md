@@ -1,4 +1,17 @@
-# iPhoto
+<div align="center">
+  <img src="logo.png" alt="项目 Logo" width="150">
+  <h1>iphoto</h1>
+  <p>本地运行的图片管理系统</p>
+    <p>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/LiZeC123/iphoto" alt="License"></a>
+    <img src="https://img.shields.io/github/v/release/LiZeC123/iphoto" alt="Release">
+    <img src="https://img.shields.io/github/issues/LiZeC123/iphoto" alert="Issus">
+    <img src="https://img.shields.io/github/commit-activity/m/LiZeC123/iphoto" alert="Activity">
+    <img src="https://img.shields.io/github/last-commit/LiZeC123/iphoto" alert="Last Commit">
+  </p>
+</div>
+
+
 
 本地单用户、离线运行的图片管理系统。图片按 SHA-256 内容寻址存储（CAS），元数据存本地 SQLite，`library/` 整体备份即可迁移。
 
@@ -12,11 +25,11 @@
 
 前往 [Releases](https://github.com/LiZeC123/iphoto/releases) 下载对应平台的文件：
 
-| 平台 | 文件 |
-|---|---|
-| macOS（Apple Silicon） | `iphoto-darwin-arm64` |
-| Windows（x64） | `iphoto-windows-amd64.exe` |
-| Linux（x64） | `iphoto-linux-amd64` |
+| 平台                   | 文件                       |
+| ---------------------- | -------------------------- |
+| macOS（Apple Silicon） | `iphoto-darwin-arm64`      |
+| Windows（x64）         | `iphoto-windows-amd64.exe` |
+| Linux（x64）           | `iphoto-linux-amd64`       |
 
 前端已经内嵌在可执行文件里，运行时不需要安装 Go、Node 或 npm。
 
@@ -67,13 +80,13 @@ Windows 直接双击 `iphoto-windows-amd64.exe`。
 
 搜索语法：
 
-| 写法 | 含义 |
-|---|---|
-| `旅行 海边` / `旅行 AND 海边` | 同时满足（空白即隐式 AND） |
-| `旅行 OR 海边` | 任一满足 |
-| `NOT 截图` / `-截图` | 取反 |
-| `(tag:旅行 OR tag:出差) AND NOT name:截图` | 括号分组 |
-| `tag:"长途 旅行"` | 字段 + 引号短语 |
+| 写法                                       | 含义                       |
+| ------------------------------------------ | -------------------------- |
+| `旅行 海边` / `旅行 AND 海边`              | 同时满足（空白即隐式 AND） |
+| `旅行 OR 海边`                             | 任一满足                   |
+| `NOT 截图` / `-截图`                       | 取反                       |
+| `(tag:旅行 OR tag:出差) AND NOT name:截图` | 括号分组                   |
+| `tag:"长途 旅行"`                          | 字段 + 引号短语            |
 
 字段前缀：`name:`（同 `file:`）、`note:`、`tag:`；不写时匹配三者。关键字大小写不敏感；若要把 `AND`/`OR`/`NOT` 当普通词搜索，请加引号。表达式无法解析时接口返回 400，页面直接显示原因。
 
@@ -142,12 +155,12 @@ Windows 直接双击 `iphoto-windows-amd64.exe`。
 
 相关接口：
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/phone/devices` | 已登记设备（不含 Token）+ 同步账本统计 |
-| POST | `/api/phone/probe` | 检查连接与待同步数量，不写库 |
-| POST | `/api/phone/sync` | `{address,token,mode:"incremental"\|"full",tags}` → `batch_id` |
-| DELETE | `/api/phone/devices/{id}` | 忘记设备（删同步记录，不动图片） |
+| 方法   | 路径                      | 说明                                                           |
+| ------ | ------------------------- | -------------------------------------------------------------- |
+| GET    | `/api/phone/devices`      | 已登记设备（不含 Token）+ 同步账本统计                         |
+| POST   | `/api/phone/probe`        | 检查连接与待同步数量，不写库                                   |
+| POST   | `/api/phone/sync`         | `{address,token,mode:"incremental"\|"full",tags}` → `batch_id` |
+| DELETE | `/api/phone/devices/{id}` | 忘记设备（删同步记录，不动图片）                               |
 
 Token 以明文保存在 `library/library.sqlite` 的 `phone_devices.token`（局域网单用户场景，换取的是一键增量同步的便利）；`library/` 备份会一并带走。
 
@@ -183,11 +196,11 @@ git push origin v0.1.0
 
 发布产物：
 
-| 平台 | 文件 |
-|---|---|
-| macOS（Apple Silicon） | `iphoto-darwin-arm64` |
-| Windows（x64） | `iphoto-windows-amd64.exe` |
-| Linux（x64） | `iphoto-linux-amd64` |
+| 平台                   | 文件                       |
+| ---------------------- | -------------------------- |
+| macOS（Apple Silicon） | `iphoto-darwin-arm64`      |
+| Windows（x64）         | `iphoto-windows-amd64.exe` |
+| Linux（x64）           | `iphoto-linux-amd64`       |
 
 说明：
 
@@ -231,29 +244,29 @@ make dev-web               # http://127.0.0.1:5173（/api 代理到后端）
 
 ### 常用命令
 
-| 命令 | 说明 |
-|---|---|
-| `make build` / `make run` | 构建单二进制 / 构建并运行 |
-| `make dev-backend` / `make dev-web` | 分离开发模式 |
-| `make typecheck` / `make test` / `make vet` / `make fmt` | 质量检查 |
-| `make verify` | 一键环境自检（构建 + 启动 + 健康检查） |
-| `make imeta` | 构建图片元数据查看工具 `bin/imeta` |
-| `make release` | 交叉编译 macOS(arm64)、Linux(x64)、Windows(x64) 到 `dist/` |
-| `make clean` / `make clean-cache` | 清理产物 / 清理工具链缓存 |
+| 命令                                                     | 说明                                                       |
+| -------------------------------------------------------- | ---------------------------------------------------------- |
+| `make build` / `make run`                                | 构建单二进制 / 构建并运行                                  |
+| `make dev-backend` / `make dev-web`                      | 分离开发模式                                               |
+| `make typecheck` / `make test` / `make vet` / `make fmt` | 质量检查                                                   |
+| `make verify`                                            | 一键环境自检（构建 + 启动 + 健康检查）                     |
+| `make imeta`                                             | 构建图片元数据查看工具 `bin/imeta`                         |
+| `make release`                                           | 交叉编译 macOS(arm64)、Linux(x64)、Windows(x64) 到 `dist/` |
+| `make clean` / `make clean-cache`                        | 清理产物 / 清理工具链缓存                                  |
 
 ## 技术细节
 
 ### 技术栈
 
-| 层 | 选型 |
-|---|---|
-| 后端 | Go 1.26+，标准库 `net/http`（Go 1.22+ 路由模式） |
-| 数据库 | SQLite（`modernc.org/sqlite`，无 CGO），WAL + 外键 |
-| 图像 | `disintegration/imaging` + `rwcarlsen/goexif`；AVIF/HEIC 由 `gen2brain/gav1d`、`gen2brain/h265` 纯 Go 解码 |
-| 前端 | Vue 3.5 + Vite 8 + TypeScript 6 |
-| 查看器 / 虚拟滚动 | PhotoSwipe 5、vue-virtual-scroller 3 |
-| 打包 | Vite 产物 `go:embed` 进单二进制 |
-| 发布 | GitHub Actions + `gh release` |
+| 层                | 选型                                                                                                       |
+| ----------------- | ---------------------------------------------------------------------------------------------------------- |
+| 后端              | Go 1.26+，标准库 `net/http`（Go 1.22+ 路由模式）                                                           |
+| 数据库            | SQLite（`modernc.org/sqlite`，无 CGO），WAL + 外键                                                         |
+| 图像              | `disintegration/imaging` + `rwcarlsen/goexif`；AVIF/HEIC 由 `gen2brain/gav1d`、`gen2brain/h265` 纯 Go 解码 |
+| 前端              | Vue 3.5 + Vite 8 + TypeScript 6                                                                            |
+| 查看器 / 虚拟滚动 | PhotoSwipe 5、vue-virtual-scroller 3                                                                       |
+| 打包              | Vite 产物 `go:embed` 进单二进制                                                                            |
+| 发布              | GitHub Actions + `gh release`                                                                              |
 
 ### 目录结构
 
