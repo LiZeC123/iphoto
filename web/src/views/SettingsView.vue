@@ -137,13 +137,6 @@ async function cleanupBatch(batch: ImportBatch): Promise<void> {
 }
 
 async function shutdownService(): Promise<void> {
-  if (
-    !window.confirm(
-      '关闭 iphoto 服务？进行中的导入会被取消，当前页面稍后将无法继续使用，需要重新启动程序才能恢复访问。',
-    )
-  ) {
-    return
-  }
   shuttingDown.value = true
   error.value = ''
   notice.value = ''
@@ -155,10 +148,6 @@ async function shutdownService(): Promise<void> {
   } finally {
     shuttingDown.value = false
   }
-}
-
-function reloadPage(): void {
-  window.location.reload()
 }
 
 onMounted(async () => {
@@ -316,9 +305,6 @@ onMounted(async () => {
         <div class="shutdown-card">
           <h2>服务已关闭</h2>
           <p>现在可以关闭此页面。下次使用请重新启动 iphoto。</p>
-          <div class="toolbar">
-            <button class="btn" @click="reloadPage">重新加载</button>
-          </div>
         </div>
       </div>
     </Teleport>
