@@ -12,6 +12,7 @@ ifeq ($(strip $(VERSION)),)
 override VERSION := dev
 endif
 LDFLAGS := -s -w -X main.version=$(VERSION)
+LDFLAGS_WIN   := $(LDFLAGS) -H=windowsgui
 
 .DEFAULT_GOAL := help
 
@@ -69,10 +70,10 @@ release: web-build ## 交叉编译三平台单二进制到 dist/（VERSION 可�
 	$(ENV) && mkdir -p dist
 	$(ENV) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-darwin-arm64 ./cmd/app
 	$(ENV) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-linux-amd64 ./cmd/app
-	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-windows-amd64.exe ./cmd/app
+	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS_WIN)" -o dist/iphoto-windows-amd64.exe ./cmd/app
 
 win: web-build ## 构建 Windows 平台单二进制到 dist/
-	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-windows-amd64.exe ./cmd/app
+	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS_WIN)" -o dist/iphoto-windows-amd64.exe ./cmd/app
 
 install-win: ## 安装程序到目标路径
 	cp  dist/iphoto-windows-amd64.exe ~/Pictures/
