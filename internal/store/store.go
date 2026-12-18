@@ -1,4 +1,4 @@
-// Package store 负责 SQLite 连接、PRAGMA 设置与 schema 迁移（dev.md 第 4 章）。
+// Package store 负责 SQLite 连接、PRAGMA 设置与 schema 迁移（docs/01-requirements.md 第 4 章）。
 package store
 
 import (

@@ -10,7 +10,7 @@ import (
 	"iphoto/internal/search"
 )
 
-// TimeLayout 是库内存储的本地时间格式（无时区），见 dev.md 4.1。
+// TimeLayout 是库内存储的本地时间格式（无时区），见 docs/01-requirements.md 4.1。
 const TimeLayout = "2006-01-02T15:04:05"
 
 // Asset 对应 assets 表一行。可空列用指针表示。
@@ -94,7 +94,7 @@ func (s *Store) GetAsset(ctx context.Context, hash string) (Asset, error) {
 }
 
 // InsertImportingAsset 先落一条 status='importing' 记录，复制完成后再更新为 ready。
-// 这样崩溃后可以依据该状态做修复（dev.md 5.4）。
+// 这样崩溃后可以依据该状态做修复（docs/01-requirements.md 5.4）。
 func (s *Store) InsertImportingAsset(ctx context.Context, a Asset) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO assets (hash, original_name, storage_name, rel_path, size, mime,

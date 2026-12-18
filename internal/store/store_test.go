@@ -19,8 +19,8 @@ func TestOpenMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if version != 3 {
-		t.Fatalf("user_version = %d, want 3", version)
+	if version != 4 {
+		t.Fatalf("user_version = %d, want 4", version)
 	}
 
 	var tables int
@@ -28,12 +28,12 @@ func TestOpenMigrates(t *testing.T) {
 		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN
 		 ('assets','tags','asset_tags','albums','album_items','time_parse_rules',
 		  'import_batches','import_items','app_settings','operations','asset_signatures',
-		  'phone_devices','phone_media')`,
+		  'phone_devices','phone_media','import_album_groups')`,
 	).Scan(&tables); err != nil {
 		t.Fatalf("统计表数量: %v", err)
 	}
-	if tables != 13 {
-		t.Fatalf("表数量 = %d, want 13", tables)
+	if tables != 14 {
+		t.Fatalf("表数量 = %d, want 14", tables)
 	}
 
 	var rules int
@@ -94,6 +94,13 @@ func TestMigrateFromV1ToV2(t *testing.T) {
 		`DROP TABLE IF EXISTS asset_signatures`,
 		`DROP TABLE IF EXISTS phone_media`,
 		`DROP TABLE IF EXISTS phone_devices`,
+		`DROP TABLE IF EXISTS import_album_groups`,
+		`DROP INDEX IF EXISTS idx_albums_created_id`,
+		`DROP INDEX IF EXISTS idx_albums_favorite`,
+		`ALTER TABLE albums DROP COLUMN favorite`,
+		`ALTER TABLE albums DROP COLUMN visit_count`,
+		`ALTER TABLE albums DROP COLUMN last_visited_at`,
+		`ALTER TABLE import_batches DROP COLUMN mode`,
 		`ALTER TABLE import_batches DROP COLUMN device_id`,
 		`ALTER TABLE import_batches DROP COLUMN source`,
 		`PRAGMA user_version = 1`,
@@ -116,8 +123,8 @@ func TestMigrateFromV1ToV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
-		t.Fatalf("升级后 user_version = %d, want 3", version)
+	if version != 4 {
+		t.Fatalf("升级后 user_version = %d, want 4", version)
 	}
 	var table int
 	if err := upgraded.DB().QueryRow(
@@ -152,6 +159,13 @@ func TestMigrateFromV2ToV3(t *testing.T) {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS phone_media`,
 		`DROP TABLE IF EXISTS phone_devices`,
+		`DROP TABLE IF EXISTS import_album_groups`,
+		`DROP INDEX IF EXISTS idx_albums_created_id`,
+		`DROP INDEX IF EXISTS idx_albums_favorite`,
+		`ALTER TABLE albums DROP COLUMN favorite`,
+		`ALTER TABLE albums DROP COLUMN visit_count`,
+		`ALTER TABLE albums DROP COLUMN last_visited_at`,
+		`ALTER TABLE import_batches DROP COLUMN mode`,
 		`ALTER TABLE import_batches DROP COLUMN device_id`,
 		`ALTER TABLE import_batches DROP COLUMN source`,
 		`PRAGMA user_version = 2`,
@@ -170,7 +184,7 @@ func TestMigrateFromV2ToV3(t *testing.T) {
 	}
 	defer upgraded.Close()
 
-	if v, err := upgraded.SchemaVersion(); err != nil || v != 3 {
+	if v, err := upgraded.SchemaVersion(); err != nil || v != 4 {
 		t.Fatalf("升级后 user_version = %d, %v", v, err)
 	}
 	var tables int

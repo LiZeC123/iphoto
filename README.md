@@ -52,7 +52,7 @@ chmod +x ./iphoto-darwin-arm64
 
 Windows 直接双击 `iphoto-windows-amd64.exe`。
 
-启动后会自动打开浏览器访问 `http://127.0.0.1:18765`。端口固定，若已被占用会直接启动失败，不会自动换端口；不想要自动开浏览器时加 `-no-browser`。
+启动后会自动打开浏览器访问 `http://127.0.0.1:18765`。端口固定；非 Windows 平台若端口已被占用会直接启动失败，Windows 则会打开已有地址并退出；不想要自动开浏览器时加 `-no-browser`。
 
 关闭服务可以按 `Ctrl+C`，或在页面「设置」里点「关闭服务」。数据都在 `library/`，下次启动继续使用。
 
@@ -62,6 +62,7 @@ Windows 直接双击 `iphoto-windows-amd64.exe`。
 
 - 支持 `jpg`、`jpeg`、`png`、`gif`、`webp`、`bmp`、`tif`、`tiff`、`avif`、`heic`、`heif` 与 `mp4`。
 - 递归扫描子目录，跳过隐藏文件与符号链接；源文件只读。
+- 支持按子目录导入相册：每个直属子目录创建同名普通相册；同名普通相册可合并，目录结构会在导入前预检。
 - 按 SHA-256 去重：内容相同只保留一份，重复项可选择跳过或替换。
 - 不支持的文件会被显式报告（总数、按后缀计数、最多 100 个明细，CSV 同步）。
 - 支持 3 个 worker 并发导入、批次串行、取消，以及启动时修复中断的导入。
@@ -119,6 +120,12 @@ Windows 直接双击 `iphoto-windows-amd64.exe`。
 - 普通相册：手动增删成员，封面自动取首图。
 - 智能相册：按 `and` + `tag` + `time_range` 规则动态查询。
 - 相册列表支持搜索。
+
+### 浏览与移动端
+
+- 新增「浏览」页，可按推荐、随机或相册创建时间逆序选择相册；图片浏览复用查看器但保持只读。
+- 支持收藏相册、访问次数与最近访问时间、手机点按图片左右切换、删除相册及快/慢幻灯片播放。
+- 手机宽度下自动使用浏览优先布局：导航和编辑/筛选面板默认收起，可随时展开；桌面布局保持不变。
 
 ### 相似图片检测
 
@@ -273,7 +280,9 @@ make dev-web               # http://127.0.0.1:5173（/api 代理到后端）
 ```text
 iphoto/
 ├── .github/workflows/release.yml  # 推 v* tag 自动构建并发布 Release
-├── dev.md                     # 需求方案文档（唯一需求来源）
+├── docs/01-requirements.md     # 原需求方案文档（需求基线）
+├── docs/02-browse-and-album-import-design.md # 浏览优先/目录导入技术方案
+├── docs/03-windows-startup-errors.md # Windows 启动错误弹窗说明
 ├── ENVIRONMENT.md             # 环境、权限与验证记录
 ├── Makefile                   # 构建/运行/自检/发布入口
 ├── cmd/app/main.go            # 启动：目录 → 日志 → DB → 修复 → HTTP
@@ -283,6 +292,7 @@ iphoto/
 │   ├── logging/               # slog + 按大小滚动
 │   ├── store/                 # SQLite：assets/tags/albums/imports/phone 设备与账本
 │   ├── importer/              # 扫描、哈希、CAS、导入管理器、重命名、手机同步
+│   ├── browse/                # 浏览相册抽样与推荐权重策略
 │   ├── phonedock/             # PhoneDock v1 HTTP 客户端（信封、错误码、分页、下载）
 │   ├── search/                # 图库搜索表达式解析（AND/OR/NOT/括号/字段前缀）
 │   ├── similar/               # 相似图片检测：dHash、指纹缓存、相邻比对
@@ -293,7 +303,7 @@ iphoto/
 │   └── httpapi/               # 全部 /api 路由 + SPA 托管
 ├── web/
 │   ├── src/components/        # AssetGrid、PhotoViewer、MetadataOverlay、AssetThumb 等
-│   ├── src/views/             # 图库/时间线/相似图片/相册/详情/标签/导入/回收站/设置
+│   ├── src/views/             # 图库/浏览/时间线/相似图片/相册/详情/标签/导入/回收站/设置
 │   └── dist/.gitkeep          # 占位；make web-build 生成真实产物
 └── scripts/{env,verify-env}.sh
 ```
@@ -302,7 +312,7 @@ iphoto/
 
 ### 固定约定
 
-- 监听 `127.0.0.1:18765`，冲突即启动失败，不自动换端口；`-no-local` 可监听所有地址。
+- 监听 `127.0.0.1:18765`，不自动换端口；`-no-local` 可监听所有地址。Windows 遇到端口占用会打开已有页面并退出，其他平台直接启动失败。
 - 不提供 `config.json`；少量状态存 `app_settings`。
 - `library/` 是唯一需要备份的目录（含手机设备的 Token 与同步账本）；`runtime/` 可随时删除（含手机导入临时文件 `runtime/tmp/`）。
 - 源图片只读，删除走回收站，CAS 文件不可变。

@@ -91,6 +91,73 @@ func (h *handler) startImport(w http.ResponseWriter, r *http.Request) {
 	h.ok(w, map[string]any{"batch_id": batchID})
 }
 
+// scanAlbumImport 预检“一个直属子目录 → 一个相册”的目录结构，不写数据库。
+func (h *handler) scanAlbumImport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		h.fail(w, http.StatusBadRequest, "请求体非法: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Path) == "" {
+		h.fail(w, http.StatusBadRequest, "path 不能为空")
+		return
+	}
+	scan, err := importer.ScanAlbumDirectories(body.Path)
+	if err != nil {
+		if errors.Is(err, importer.ErrNotDirectory) {
+			h.fail(w, http.StatusBadRequest, "路径不存在、不可读或不是目录")
+			return
+		}
+		h.fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	h.ok(w, scan)
+}
+
+// startAlbumImport 启动按子目录导入相册的独立批次。
+func (h *handler) startAlbumImport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string   `json:"path"`
+		Tags []string `json:"tags"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		h.fail(w, http.StatusBadRequest, "请求体非法: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Path) == "" {
+		h.fail(w, http.StatusBadRequest, "path 不能为空")
+		return
+	}
+	if len(body.Tags) > 20 {
+		h.fail(w, http.StatusBadRequest, "单次导入最多添加 20 个标签")
+		return
+	}
+	if h.opts.Importer == nil {
+		h.fail(w, http.StatusServiceUnavailable, "导入服务未初始化")
+		return
+	}
+	batchID, err := h.opts.Importer.StartAlbums(body.Path, body.Tags)
+	if err != nil {
+		switch {
+		case errors.Is(err, importer.ErrBusy):
+			h.fail(w, http.StatusConflict, "已有导入任务在执行，请等待完成或取消")
+		case errors.Is(err, importer.ErrNotDirectory):
+			h.fail(w, http.StatusBadRequest, "路径不存在、不可读或不是目录")
+		default:
+			h.fail(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	if abs, absErr := filepath.Abs(body.Path); absErr == nil {
+		if err := h.opts.Store.SetSettings(r.Context(), map[string]string{"last_import_path": abs}); err != nil {
+			h.log.Warn("保存上次导入路径失败", "err", err)
+		}
+	}
+	h.ok(w, map[string]any{"batch_id": batchID})
+}
+
 func (h *handler) activeImport(w http.ResponseWriter, r *http.Request) {
 	id := int64(0)
 	if h.opts.Importer != nil {

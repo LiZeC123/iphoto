@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-// TimeRule 是时间解析规则（dev.md 4.4）。
+// TimeRule 是时间解析规则（docs/01-requirements.md 4.4）。
 type TimeRule struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`

@@ -10,6 +10,7 @@ import AssetSelectionBar from '@/components/AssetSelectionBar.vue'
 import PageShell from '@/components/PageShell.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
 import { useAssetSelection } from '@/composables/useAssetSelection'
+import { useCompactLayout } from '@/composables/useCompactLayout'
 import { hiddenMode } from '@/state/session'
 
 const PAGE_SIZE = 200
@@ -27,6 +28,8 @@ const page = ref(1)
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
+const compact = useCompactLayout()
+const filtersOpen = ref(false)
 
 const viewerOpen = ref(false)
 const viewerIndex = ref(0)
@@ -145,7 +148,18 @@ onMounted(() => {
 <template>
   <PageShell title="图库" :subtitle="subtitle">
     <div class="gallery-page">
-      <div class="toolbar filter-bar">
+      <div class="mobile-panel-toggle">
+        <button
+          class="btn"
+          type="button"
+          :aria-expanded="filtersOpen"
+          @click="filtersOpen = !filtersOpen"
+        >
+          {{ filtersOpen ? '收起筛选与选择' : '筛选、排序与选择' }}
+        </button>
+        <span class="dim">{{ total }} 个文件</span>
+      </div>
+      <div v-show="!compact || filtersOpen" class="toolbar filter-bar">
         <input
           v-model="q"
           class="input grow"
@@ -176,7 +190,7 @@ onMounted(() => {
         </template>
       </div>
 
-      <p class="hint dim search-hint">
+      <p v-show="!compact || filtersOpen" class="hint dim search-hint">
         支持 <code>AND</code> / <code>OR</code> / <code>NOT</code>（或 <code>-</code>）与括号组合，可用
         <code>name:</code> / <code>note:</code> / <code>tag:</code>，例如
         <code>tag:旅行 AND NOT name:截图</code>。

@@ -30,6 +30,7 @@ const selectable = ref(false)
 const selected = ref(new Set<string>())
 const viewerOpen = ref(false)
 const viewerIndex = ref(0)
+const favoriteBusy = ref(false)
 
 const pickerOpen = ref(false)
 const pickerLoading = ref(false)
@@ -208,6 +209,22 @@ async function deleteAlbum(): Promise<void> {
   }
 }
 
+async function toggleFavorite(): Promise<void> {
+  const current = album.value
+  if (!current || favoriteBusy.value) return
+  favoriteBusy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    album.value = await albumsApi.favorite(current.id, !current.favorite)
+    notice.value = album.value.favorite ? '已收藏该相册' : '已取消收藏'
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    favoriteBusy.value = false
+  }
+}
+
 watch(albumId, () => {
   exitSelection()
   month.value = ''
@@ -223,6 +240,19 @@ onMounted(() => {
   <PageShell :title="album?.name ?? '相册'" :subtitle="subtitle">
     <template #actions>
       <RouterLink to="/albums" class="btn btn-sm">返回相册</RouterLink>
+      <button
+        v-if="album"
+        class="btn btn-sm favorite-button"
+        :class="{ favorited: album.favorite }"
+        type="button"
+        :disabled="favoriteBusy"
+        :aria-pressed="album.favorite"
+        :aria-label="album.favorite ? '取消收藏该相册' : '收藏该相册'"
+        @click="toggleFavorite"
+      >
+        <span aria-hidden="true">{{ album.favorite ? '♥' : '♡' }}</span>
+        {{ album.favorite ? '已收藏' : '收藏' }}
+      </button>
       <template v-if="!isSmart">
         <button class="btn btn-sm" @click="openPicker">添加图片</button>
         <button v-if="!selectable" class="btn btn-sm" @click="selectable = true">选择</button>
@@ -331,6 +361,11 @@ onMounted(() => {
 .rule-banner {
   background: rgba(76, 141, 255, 0.1);
   border-color: rgba(76, 141, 255, 0.35);
+}
+
+.favorite-button.favorited {
+  border-color: rgba(255, 61, 95, 0.55);
+  color: #ff607c;
 }
 
 .modal :deep(.asset-grid) {

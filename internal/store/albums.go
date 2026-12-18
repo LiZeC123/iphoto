@@ -14,31 +14,39 @@ var ErrAlbumType = errors.New("相册类型必须为 manual 或 smart")
 
 // Album 对应 albums 表，Count 为可见成员数。
 type Album struct {
-	ID          int64   `json:"id"`
-	Name        string  `json:"name"`
-	Type        string  `json:"type"`
-	Description *string `json:"description"`
-	RuleJSON    *string `json:"rule_json"`
-	CoverHash   *string `json:"cover_hash"`
-	CreatedAt   string  `json:"created_at"`
-	Count       int     `json:"count"`
+	ID            int64   `json:"id"`
+	Name          string  `json:"name"`
+	Type          string  `json:"type"`
+	Description   *string `json:"description"`
+	RuleJSON      *string `json:"rule_json"`
+	CoverHash     *string `json:"cover_hash"`
+	CreatedAt     string  `json:"created_at"`
+	Count         int     `json:"count"`
+	Favorite      bool    `json:"favorite"`
+	VisitCount    int64   `json:"visit_count"`
+	LastVisitedAt *string `json:"last_visited_at"`
 }
 
-const albumColumns = `a.id, a.name, a.type, a.description, a.rule_json, a.cover_hash, a.created_at`
+const albumColumns = `a.id, a.name, a.type, a.description, a.rule_json, a.cover_hash, a.created_at,
+	a.favorite, a.visit_count, a.last_visited_at`
 
 func scanAlbum(row rowScanner) (Album, error) {
 	var (
-		album Album
-		desc  sql.NullString
-		rule  sql.NullString
-		cover sql.NullString
+		album          Album
+		desc           sql.NullString
+		rule           sql.NullString
+		cover, visited sql.NullString
 	)
-	if err := row.Scan(&album.ID, &album.Name, &album.Type, &desc, &rule, &cover, &album.CreatedAt); err != nil {
+	var favorite int
+	if err := row.Scan(&album.ID, &album.Name, &album.Type, &desc, &rule, &cover, &album.CreatedAt,
+		&favorite, &album.VisitCount, &visited); err != nil {
 		return Album{}, err
 	}
 	album.Description = nullStringPtr(desc)
 	album.RuleJSON = nullStringPtr(rule)
 	album.CoverHash = nullStringPtr(cover)
+	album.Favorite = favorite != 0
+	album.LastVisitedAt = nullStringPtr(visited)
 	return album, nil
 }
 
@@ -274,7 +282,7 @@ func (s *Store) ListAlbumItems(ctx context.Context, albumID int64, from, to stri
 	rows, err := s.db.QueryContext(ctx, `SELECT `+assetColumns+`
 		FROM album_items ai JOIN assets a ON a.hash = ai.hash
 		WHERE `+clause+`
-		ORDER BY ai.position ASC, ai.added_at ASC, a.hash
+		ORDER BY a.original_name COLLATE NOCASE ASC, a.hash ASC
 		LIMIT ? OFFSET ?`, listArgs...)
 	if err != nil {
 		return AssetPage{}, fmt.Errorf("查询相册成员: %w", err)
@@ -370,7 +378,7 @@ func (s *Store) albumCover(ctx context.Context, album Album) (*string, error) {
 		err := s.db.QueryRowContext(ctx, `
 			SELECT ai.hash FROM album_items ai JOIN assets a ON a.hash = ai.hash
 			WHERE ai.album_id = ? AND a.status = 'ready'
-			ORDER BY ai.position ASC, ai.added_at ASC LIMIT 1`, album.ID).Scan(&hash)
+			ORDER BY a.original_name COLLATE NOCASE ASC, a.hash ASC LIMIT 1`, album.ID).Scan(&hash)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}

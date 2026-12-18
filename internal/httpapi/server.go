@@ -86,6 +86,13 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/albums/{id}/months", h.albumMonths)
 	mux.HandleFunc("POST /api/albums/{id}/items", h.addAlbumItems)
 	mux.HandleFunc("DELETE /api/albums/{id}/items", h.removeAlbumItems)
+	mux.HandleFunc("PUT /api/albums/{id}/favorite", h.favoriteAlbum)
+	mux.HandleFunc("DELETE /api/albums/{id}/favorite", h.unfavoriteAlbum)
+
+	mux.HandleFunc("GET /api/browse/albums", h.browseAlbums)
+	mux.HandleFunc("POST /api/browse/albums/{id}/visit", h.visitAlbum)
+	mux.HandleFunc("GET /api/browse/albums/{id}/delete-impact", h.albumDeleteImpact)
+	mux.HandleFunc("DELETE /api/browse/albums/{id}", h.deleteBrowseAlbum)
 
 	mux.HandleFunc("POST /api/similar/detect", h.startSimilar)
 	mux.HandleFunc("GET /api/similar/progress", h.similarProgress)
@@ -116,6 +123,8 @@ func New(opts Options) http.Handler {
 
 	mux.HandleFunc("POST /api/import/scan", h.scanImport)
 	mux.HandleFunc("POST /api/import/start", h.startImport)
+	mux.HandleFunc("POST /api/import/albums/scan", h.scanAlbumImport)
+	mux.HandleFunc("POST /api/import/albums/start", h.startAlbumImport)
 	mux.HandleFunc("GET /api/import/active", h.activeImport)
 	mux.HandleFunc("GET /api/import/batches", h.listImportBatches)
 	mux.HandleFunc("GET /api/import/{batch}/progress", h.importProgress)

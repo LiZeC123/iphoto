@@ -1,4 +1,4 @@
-// Package maintenance 负责启动时的数据修复（dev.md 5.4、13.2）。
+// Package maintenance 负责启动时的数据修复（docs/01-requirements.md 5.4、13.2）。
 package maintenance
 
 import (

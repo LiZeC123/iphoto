@@ -8,6 +8,7 @@ import type { Album } from '@/api/types'
 import AssetThumb from '@/components/AssetThumb.vue'
 import PageShell from '@/components/PageShell.vue'
 import TagSelector from '@/components/TagSelector.vue'
+import { useCompactLayout } from '@/composables/useCompactLayout'
 import { buildRule } from '@/utils/smartRule'
 
 const router = useRouter()
@@ -19,6 +20,8 @@ const loading = ref(false)
 const creating = ref(false)
 const error = ref('')
 const notice = ref('')
+const compact = useCompactLayout()
+const createOpen = ref(false)
 
 const form = ref({
   name: '',
@@ -83,7 +86,12 @@ onMounted(load)
 
 <template>
   <PageShell title="相册" :subtitle="`共 ${albums.length} 个相册`">
-    <section class="panel">
+    <div class="mobile-panel-toggle">
+      <button class="btn" type="button" :aria-expanded="createOpen" @click="createOpen = !createOpen">
+        {{ createOpen ? '收起新建相册' : '新建相册' }}
+      </button>
+    </div>
+    <section v-show="!compact || createOpen" class="panel">
       <div class="panel-head"><h2>新建相册</h2></div>
       <div class="create-grid">
         <label class="field">

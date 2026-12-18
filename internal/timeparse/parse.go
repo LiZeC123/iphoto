@@ -1,4 +1,4 @@
-// Package timeparse 按 dev.md 第 7 章的优先级确定拍摄时间：
+// Package timeparse 按 docs/01-requirements.md 第 7 章的优先级确定拍摄时间：
 // 手动覆盖（读取时生效）> EXIF > 文件名规则 > 文件修改时间 > 导入时间。
 package timeparse
 

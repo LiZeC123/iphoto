@@ -141,6 +141,41 @@ func TestManualAlbumCRUD(t *testing.T) {
 	}
 }
 
+func TestManualAlbumItemsOrderByName(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	alpha, middle, zeta := hashOf('a'), hashOf('m'), hashOf('z')
+	addReady(t, s, zeta, "zeta.jpg", "", "2024-01-01T00:00:00", "ready")
+	addReady(t, s, alpha, "Alpha.jpg", "", "2024-01-01T00:00:00", "ready")
+	addReady(t, s, middle, "middle.jpg", "", "2024-01-01T00:00:00", "ready")
+
+	album, err := s.CreateAlbum(ctx, "按名称排序", "manual", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 加入顺序与名称顺序刻意不同；相册浏览顺序不应受加入顺序或哈希影响。
+	if _, err := s.AddAlbumItems(ctx, album.ID, []string{zeta, middle, alpha}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ListAlbumItems(ctx, album.ID, "", "", 1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 3 ||
+		page.Items[0].Hash != alpha ||
+		page.Items[1].Hash != middle ||
+		page.Items[2].Hash != zeta {
+		t.Fatalf("相册顺序 = %+v, want Alpha/middle/zeta", page.Items)
+	}
+	loaded, err := s.GetAlbum(ctx, album.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CoverHash == nil || *loaded.CoverHash != alpha {
+		t.Fatalf("自动封面应取排序后的第一张，got %v", loaded.CoverHash)
+	}
+}
+
 func TestSmartAlbumRule(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

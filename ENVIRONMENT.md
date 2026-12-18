@@ -355,7 +355,7 @@ IPHOTO_BASE_DIR=/tmp/iphoto-test ./bin/iphoto -no-browser
 4. **Vite 显式绑定 IPv4**：`web/vite.config.ts` 设置 `host: '127.0.0.1'`，否则部分环境只监听 `::1`。
 5. **`web/dist` 不提交**：仓库只保留 `.gitkeep` 以保证 `go:embed` 可编译；未构建前端时页面返回「前端未构建」提示。
 6. **端口固定 18765**：被占用时启动失败并给出明确错误，不自动换端口。
-7. **`IPHOTO_BASE_DIR` 仅用于开发**：正式运行时 `library/`、`runtime/` 位于可执行文件目录旁（dev.md 2.1）。
+7. **`IPHOTO_BASE_DIR` 仅用于开发**：正式运行时 `library/`、`runtime/` 位于可执行文件目录旁（docs/01-requirements.md 2.1）。
 8. **启动修复策略**：`status='importing'` 的记录若文件大小正确则补全为 `ready`，否则删除半成品文件与记录（`assets.status` 无 `failed` 取值）。
 9. **后台进程要受管启动**：用 shell `&` 拉起的 iphoto 进程访问局域网会被拒（`dial tcp ...: connect: no route to host`），但同一 shell 里的 `curl` 正常。验收时请用受管后台任务启动服务，或在前台运行。
 10. **手机导入的临时上限**：`IPHOTO_PHONE_ITEM_LIMIT=N` 让图片与视频各只处理前 N 项且**不推进 checkpoint**，仅用于开发/验收；正常使用不要设置。

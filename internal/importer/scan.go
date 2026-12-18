@@ -1,4 +1,4 @@
-// Package importer 实现递归扫描、哈希计算与 CAS 存储（dev.md 第 3、5 章）。
+// Package importer 实现递归扫描、哈希计算与 CAS 存储（docs/01-requirements.md 第 3、5 章）。
 package importer
 
 import (

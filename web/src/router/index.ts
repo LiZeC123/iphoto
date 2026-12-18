@@ -2,10 +2,11 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import { ensureHealth } from '@/state/session'
 
-// 页面级懒加载（dev.md 12.2）。
+// 页面级懒加载（docs/01-requirements.md 12.2）。
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/browse', name: 'browse', component: () => import('@/views/BrowseView.vue') },
     { path: '/', name: 'gallery', component: () => import('@/views/GalleryView.vue') },
     { path: '/timeline', name: 'timeline', component: () => import('@/views/TimelineView.vue') },
     {

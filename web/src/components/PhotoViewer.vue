@@ -21,18 +21,25 @@ const props = withDefaults(
     open: boolean
     /** hidden：隐藏页查看器，删除按钮与 G 快捷键改为「解除隐藏」。 */
     mode?: 'normal' | 'hidden'
+    /** 浏览页：只保留查看、缩放和切换，不显示任何编辑入口。 */
+    readOnly?: boolean
+    /** 浏览页手机端：左右点击切图；单指横向滑动切图仍然保留。 */
+    mobileTapNavigation?: boolean
   }>(),
-  { mode: 'normal' },
+  { mode: 'normal', readOnly: false, mobileTapNavigation: false },
 )
 const emit = defineEmits<{
   close: []
   updated: [asset: Asset]
   deleted: [hash: string]
   unhidden: [hash: string]
+  'index-change': [index: number]
+  /** PhotoSwipe 的当前图片已经可以显示；每次实际切换只发一次。 */
+  'slide-ready': [index: number]
 }>()
 
 const currentIndex = ref(0)
-const panelOpen = ref(true)
+const panelOpen = ref(!isCompactViewport())
 const note = ref('')
 const override = ref('')
 const nameInput = ref('')
@@ -52,6 +59,10 @@ const metadataOpen = ref(false)
 let pswp: PhotoSwipe | null = null
 // 程序内部重建查看器（如删除后切到下一张）时抑制 close 事件，避免父组件误关。
 let suppressClose = false
+// 当前 change 已经发生、但本轮就绪信号还没有发出的下标，以及 PhotoSwipe 的
+// loadComplete 与 change 谁先到都不影响最终只发一次 slide-ready。
+let shownSlideIndex = -1
+let slideReadyAnnounced = false
 
 const current = computed<Asset | null>(() => props.assets[currentIndex.value] ?? null)
 const isCurrentVideo = computed(() => isVideoAsset(current.value))
@@ -61,6 +72,18 @@ const dimensions = computed(() => {
   if (!asset || asset.width == null || asset.height == null) return '—'
   return `${asset.width}×${asset.height}`
 })
+
+function isCompactViewport(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+}
+
+function isTouchNavigationMode(): boolean {
+  return (
+    props.mobileTapNavigation &&
+    props.readOnly &&
+    (isCompactViewport() || window.matchMedia('(pointer: coarse)').matches)
+  )
+}
 
 // 只在切换图片（哈希变化）时重置表单；保存/重命名后父组件替换同一条记录不应清空提示。
 watch(
@@ -74,7 +97,7 @@ watch(
     error.value = ''
     notice.value = ''
     assetTags.value = []
-    if (asset) void loadTags(asset.hash)
+    if (asset && !props.readOnly) void loadTags(asset.hash)
   },
   { immediate: true },
 )
@@ -114,7 +137,9 @@ watch(
       openViewer()
     } else {
       metadataOpen.value = false
-      if (pswp) pswp.close()
+      // 用户主动关闭时 PhotoSwipe 已经在 close 流程中，不能再 destroy 一次；
+      // 父页面主动收起（幻灯片换相册、系统返回）则静默销毁，避免再发出 close。
+      if (pswp && !pswp.isDestroying) destroy()
     }
   },
   { immediate: true },
@@ -124,6 +149,9 @@ function openViewer(index = props.startIndex): void {
   pauseAllVideos()
   destroy()
   if (!props.assets.length) return
+  if (props.readOnly || isCompactViewport()) panelOpen.value = false
+  shownSlideIndex = -1
+  slideReadyAnnounced = false
 
   const dataSource: SlideData[] = props.assets.map((asset) => {
     if (isVideoAsset(asset)) {
@@ -151,6 +179,7 @@ function openViewer(index = props.startIndex): void {
     bgOpacity: 0.94,
     arrowKeys: true,
     closeOnVerticalDrag: true,
+    tapAction: (point: { x: number; y: number }) => handleTap(point),
     // 关闭焦点陷阱，否则面板里的输入框无法保持焦点。
     trapFocus: false,
     // 默认最大仅到「原图大小」，小尺寸图片仍会显得偏小；
@@ -200,7 +229,17 @@ function openViewer(index = props.startIndex): void {
     if (pswp !== instance) return
     pauseAllVideos()
     currentIndex.value = instance.currIndex
+    shownSlideIndex = instance.currIndex
+    slideReadyAnnounced = false
     syncVideoMode()
+    emit('index-change', currentIndex.value)
+    // 预加载的相邻图在成为当前图时不会再次触发 loadComplete；所以 change
+    // 之后主动检查一次是否已经可显示，而不是只等加载事件。
+    queueMicrotask(() => announceSlideReady(instance))
+  })
+  instance.on('loadComplete', (event) => {
+    if (pswp !== instance || event.slide !== instance.currSlide) return
+    queueMicrotask(() => announceSlideReady(instance))
   })
   instance.on('close', () => {
     pauseAllVideos()
@@ -211,6 +250,45 @@ function openViewer(index = props.startIndex): void {
   })
   instance.init()
   syncVideoMode()
+}
+
+// 当前图片已可显示时发出一次 ready。PhotoSwipe 在 images 已缓存/已预加载时
+// 会在 change 前或 change 后完成加载，因此必须以“当前内容不再 loading”为准。
+function announceSlideReady(instance: PhotoSwipe): void {
+  if (pswp !== instance || slideReadyAnnounced) return
+  const slide = instance.currSlide
+  if (!slide || slide.index !== shownSlideIndex) return
+  // 不能只看 isLoading()：新内容尚未开始加载时状态是 idle，也会返回 false。
+  // 只有真正 loaded（或失败，仍继续播放）才视为本张就绪。
+  if (slide.content.state !== 'loaded' && slide.content.state !== 'error') return
+  slideReadyAnnounced = true
+  emit('slide-ready', slide.index)
+}
+
+function togglePhotoSwipeControls(instance: PhotoSwipe): void {
+  instance.element?.classList.toggle('pswp--ui-visible')
+}
+
+// 手机浏览查看器：未放大时点击左侧 1/3 上一张、右侧 1/3 下一张，中间切换控件。
+// 放大后不切图，避免看细节时误跳；视频交给原生控件。
+function handleTap(point: { x: number; y: number }): void {
+  if (!pswp || pswp.isDestroying) return
+  if (isTouchNavigationMode()) {
+    const slide = pswp.currSlide
+    const isStillImage = slide && !isVideoAsset(props.assets[slide.index])
+    const atFit = slide && slide.currZoomLevel <= slide.zoomLevels.fit + 0.5
+    if (isStillImage && atFit) {
+      if (point.x <= pswp.viewportSize.x / 3) {
+        if (pswp.currIndex > 0) pswp.prev()
+        return
+      }
+      if (point.x >= (pswp.viewportSize.x * 2) / 3) {
+        if (pswp.currIndex < props.assets.length - 1) pswp.next()
+        return
+      }
+    }
+  }
+  togglePhotoSwipeControls(pswp)
 }
 
 // 预览图的后端长边上限（与 internal/media.PreviewLongEdge 保持一致）。
@@ -325,6 +403,24 @@ function zoomActual(): void {
   const target = Math.min(1, slide.zoomLevels.max)
   slide.zoomTo(Math.max(slide.zoomLevels.fit, target), undefined, 160)
 }
+
+// 浏览页幻灯片控制器通过这两个方法推进当前相册内的图片。
+// 到末张时 nextSlide 返回 false，由父页面负责切换到下一个相册。
+function nextSlide(): boolean {
+  if (!pswp || pswp.isDestroying) return false
+  const before = pswp.currIndex
+  pswp.next()
+  return pswp.currIndex !== before
+}
+
+function prevSlide(): boolean {
+  if (!pswp || pswp.isDestroying) return false
+  const before = pswp.currIndex
+  pswp.prev()
+  return pswp.currIndex !== before
+}
+
+defineExpose({ nextSlide, prevSlide })
 
 // ---- 保存 / 重命名 / 删除 / 打开目录 ----
 
@@ -466,12 +562,14 @@ function onKeydown(event: KeyboardEvent): void {
       pswp.close()
       break
     case 'e':
+      if (props.readOnly) return
       // 屏蔽长按产生的重复事件，避免关闭后又立即打开。
       if (event.repeat) return
       event.preventDefault()
       metadataOpen.value = true
       break
     case 'g':
+      if (props.readOnly) return
       // 屏蔽长按产生的重复事件，避免连续删除/解除隐藏多张。
       if (event.repeat) return
       event.preventDefault()
@@ -512,7 +610,7 @@ onBeforeUnmount(destroy)
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="viewer-panel" :class="{ collapsed: !panelOpen }">
+    <div v-if="open && !readOnly" class="viewer-panel" :class="{ collapsed: !panelOpen }">
       <button class="panel-toggle btn btn-sm" type="button" @click="panelOpen = !panelOpen">
         {{ panelOpen ? '收起信息' : '文件信息' }}
       </button>
@@ -619,9 +717,11 @@ onBeforeUnmount(destroy)
         </div>
       </div>
     </div>
+    <!-- 只读浏览页把幻灯片控制放进查看器；不影响图库/隐藏页原有布局。 -->
+    <slot v-if="open" name="viewer-controls" />
   </Teleport>
 
-  <MetadataOverlay :open="metadataOpen" :asset="current" @close="metadataOpen = false" />
+  <MetadataOverlay v-if="!readOnly" :open="metadataOpen" :asset="current" @close="metadataOpen = false" />
 </template>
 
 <style scoped>
@@ -745,5 +845,30 @@ onBeforeUnmount(destroy)
   margin: 8px 0;
   padding: 6px 8px;
   font-size: 12px;
+}
+
+@media (max-width: 767px) {
+  .viewer-panel {
+    top: auto;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    left: 8px;
+    width: auto;
+    max-height: 62dvh;
+    padding: 10px;
+    border-radius: 14px;
+  }
+
+  .viewer-panel.collapsed {
+    width: auto;
+  }
+
+  .panel-body {
+    max-height: calc(62dvh - 58px);
+  }
+
+  .viewer-panel .toolbar .btn {
+    min-height: 40px;
+  }
 }
 </style>

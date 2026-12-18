@@ -14,6 +14,7 @@ import type { Asset } from '@/api/types'
 import AssetThumb from '@/components/AssetThumb.vue'
 import PageShell from '@/components/PageShell.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
+import { useCompactLayout } from '@/composables/useCompactLayout'
 import { formatDate, formatPercent } from '@/utils/format'
 
 const ALGORITHM = 'dhash'
@@ -28,6 +29,8 @@ const progress = ref<SimilarProgress | null>(null)
 const result = ref<SimilarResult | null>(null)
 const error = ref('')
 const notice = ref('')
+const compact = useCompactLayout()
+const settingsOpen = ref(false)
 const selected = ref(new Set<string>())
 const batchBusy = ref(false)
 
@@ -273,7 +276,12 @@ onBeforeUnmount(clearTimer)
 
 <template>
   <PageShell title="相似图片" :subtitle="`按时间顺序比对相邻图片的 dHash，检测阈值 ${threshold}`">
-    <section class="panel">
+    <div class="mobile-panel-toggle">
+      <button class="btn" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
+        {{ settingsOpen ? '收起检测设置' : '检测设置' }}
+      </button>
+    </div>
+    <section v-show="!compact || settingsOpen" class="panel">
       <div class="panel-head"><h2>检测设置</h2></div>
       <div class="toolbar">
         <label class="inline-field">

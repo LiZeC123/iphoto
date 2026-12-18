@@ -37,20 +37,38 @@ var version = "dev"
 const profileVault = "vault"
 
 func main() {
-	noBrowser := flag.Bool("no-browser", false, "启动后不自动打开浏览器")
-	noLocal := flag.Bool("no-local", false, "监听所有地址")
-	profile := flag.String("profile", "", "启动模式（默认为普通模式，仅接受预设值）")
-	flag.Parse()
+	os.Exit(runMain(os.Args[1:]))
+}
 
+func runMain(args []string) int {
+	flags := flag.NewFlagSet("iphoto", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	noBrowser := flags.Bool("no-browser", false, "启动后不自动打开浏览器")
+	noLocal := flags.Bool("no-local", false, "监听所有地址")
+	profile := flags.String("profile", "", "启动模式（默认为普通模式，仅接受预设值）")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		reportStartupError(err)
+		return 2
+	}
 	hiddenMode, err := resolveProfile(*profile)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "iphoto 启动失败: %v\n", err)
-		os.Exit(2)
+		reportStartupError(err)
+		return 2
 	}
 	if err := run(*noBrowser, *noLocal, hiddenMode); err != nil {
-		fmt.Fprintf(os.Stderr, "iphoto 启动失败: %v\n", err)
-		os.Exit(1)
+		reportStartupError(err)
+		return 1
 	}
+	return 0
+}
+
+func reportStartupError(err error) {
+	fmt.Fprintf(os.Stderr, "iphoto 启动失败: %v\n", err)
+	// 非 Windows 平台已在上面的 stderr 输出；Windows GUI 构建没有控制台，会弹出原生窗口。
+	showStartupError("iPhoto 启动失败", err.Error())
 }
 
 // resolveProfile 把启动 profile 转换为是否启用隐藏图片功能。
@@ -83,6 +101,30 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 	slog.SetDefault(logger)
 
 	logger.Info("iphoto 启动", "version", version, "base", paths.Base, "library", paths.Library, "runtime", paths.Runtime, "hidden_mode", hiddenMode)
+
+	bindAddr := config.BindAddr
+	if noLocal {
+		bindAddr = "0.0.0.0"
+	}
+	addr := net.JoinHostPort(bindAddr, strconv.Itoa(config.Port))
+	url := "http://" + addr
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		// Windows GUI 常见场景是重复双击：已有实例占用端口时直接打开页面后安静退出。
+		// 必须在打开数据库和启动恢复之前检查，避免第二个进程碰到正在导入的数据。
+		if shouldOpenExistingServiceOnListenError(err) {
+			logger.Info("端口已被占用，打开已有服务后退出", "url", url)
+			if !noBrowser {
+				if openErr := openBrowser(url); openErr != nil {
+					logger.Warn("自动打开浏览器失败，请手动访问", "url", url, "err", openErr)
+				}
+			}
+			return nil
+		}
+		return fmt.Errorf("监听 %s 失败（端口固定为 %d，请先释放该端口）: %w", addr, config.Port, err)
+	}
+	defer ln.Close()
+
 	if !media.FFmpegAvailable() {
 		logger.Warn("未检测到 ffmpeg，视频缩略图将不可用（MP4 仍可导入与播放）")
 	}
@@ -127,17 +169,6 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 		HiddenMode: hiddenMode,
 	})
 
-	bindAddr := config.BindAddr
-	if noLocal {
-		bindAddr = "0.0.0.0"
-	}
-
-	addr := net.JoinHostPort(bindAddr, strconv.Itoa(config.Port))
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("监听 %s 失败（端口固定为 %d，请先释放该端口）: %w", addr, config.Port, err)
-	}
-
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -147,7 +178,6 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 		serveErr <- srv.Serve(ln)
 	}()
 
-	url := "http://" + addr
 	logger.Info("服务已就绪", "url", url, "db", paths.DB)
 	if !noBrowser {
 		if err := openBrowser(url); err != nil {

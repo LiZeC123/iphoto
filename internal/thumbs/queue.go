@@ -1,4 +1,4 @@
-// Package thumbs 实现缩略图后台队列（dev.md 第 6 章）。
+// Package thumbs 实现缩略图后台队列（docs/01-requirements.md 第 6 章）。
 package thumbs
 
 import (

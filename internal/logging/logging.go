@@ -1,5 +1,5 @@
 // Package logging 提供同时写 stdout 与 runtime/logs/app.log 的 slog logger，
-// 并按大小滚动，仅保留最近一份归档（dev.md 3.4）。
+// 并按大小滚动，仅保留最近一份归档（docs/01-requirements.md 3.4）。
 package logging
 
 import (

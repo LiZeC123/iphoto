@@ -72,6 +72,34 @@ export interface ImportProgress {
   unchanged?: number
   /** 本轮手机媒体库水位（GENERATION_MODIFIED）。 */
   checkpoint?: number
+  /** 按子目录导入相册时的分组结果。 */
+  groups?: AlbumImportGroup[]
+}
+
+export interface AlbumImportGroup {
+  id: number
+  batch_id: number
+  name: string
+  source_path: string
+  status: 'pending' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'
+  album_id?: number
+  error?: string
+  created_at: string
+  finished_at: string | null
+}
+
+export interface AlbumDirectory {
+  name: string
+  source_path: string
+  file_count: number
+  unsupported: UnsupportedInfo
+}
+
+export interface AlbumDirectoryScan {
+  path: string
+  groups: AlbumDirectory[]
+  total: number
+  issues: string[]
 }
 
 export interface DuplicateItem {
@@ -106,6 +134,20 @@ export interface Album {
   cover_hash: string | null
   created_at: string
   count: number
+  favorite: boolean
+  visit_count: number
+  last_visited_at: string | null
+}
+
+export interface AlbumDeleteImpact {
+  will_trash: number
+  shared: number
+}
+
+export interface BrowseAlbumPage {
+  items: Album[]
+  total: number
+  next_cursor?: string
 }
 
 export interface TimeRule {
@@ -125,6 +167,7 @@ export interface ImportBatch {
   status: string
   item_count: number
   source?: 'local' | 'phone'
+  mode?: 'files' | 'albums'
   device_id?: number
 }
 

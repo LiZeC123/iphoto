@@ -1,4 +1,4 @@
-// Package web 把前端构建产物嵌入二进制（dev.md 12.4）。
+// Package web 把前端构建产物嵌入二进制（docs/01-requirements.md 12.4）。
 package web
 
 import (

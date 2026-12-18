@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// 智能相册规则 AST（dev.md 9.2）：第一版支持 and + tag + time_range，
+// 智能相册规则 AST（docs/01-requirements.md 9.2）：第一版支持 and + tag + time_range，
 // 保留 or / not 等扩展点，遇到未知节点直接报错。
 type smartNode struct {
 	Op       string      `json:"op"`

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { tagsApi } from '@/api/tags'
 import type { Tag } from '@/api/types'
@@ -8,8 +8,11 @@ import { ensureHealth, health, healthError, hiddenMode } from '@/state/session'
 import { sortTagsByRecent } from '@/utils/tagRecency'
 
 const route = useRoute()
+const router = useRouter()
+const navOpen = ref(false)
 
 const baseNav = [
+  { to: '/browse', label: '浏览' },
   { to: '/', label: '图库' },
   { to: '/timeline', label: '时间线' },
   { to: '/similar', label: '相似图片' },
@@ -46,19 +49,59 @@ async function loadTags(): Promise<void> {
 watch(
   () => route.fullPath,
   () => {
+    navOpen.value = false
     void loadTags()
   },
 )
 
+watch(navOpen, (open) => {
+  document.body.classList.toggle('nav-open', open)
+})
+
 onMounted(async () => {
+  // 手机首次打开默认进入浏览优先页；带筛选参数的链接保持原目标。
+  if (
+    window.matchMedia('(max-width: 767px)').matches &&
+    route.path === '/' &&
+    !route.hash &&
+    Object.keys(route.query).length === 0
+  ) {
+    void router.replace({ name: 'browse' })
+  }
   void loadTags()
   await ensureHealth()
 })
+
+function closeNav(): void {
+  navOpen.value = false
+}
 </script>
 
 <template>
   <div class="app-shell">
-    <aside class="sidebar">
+    <header class="mobile-topbar">
+      <button
+        class="mobile-menu-btn"
+        type="button"
+        aria-label="打开导航"
+        :aria-expanded="navOpen"
+        aria-controls="main-sidebar"
+        @click="navOpen = true"
+      >
+        ☰
+      </button>
+      <RouterLink to="/browse" class="mobile-brand" @click="closeNav">
+        <span class="brand-mark">iP</span>
+        <strong>iPhoto</strong>
+      </RouterLink>
+      <span class="mobile-brand-spacer" aria-hidden="true" />
+    </header>
+    <div v-if="navOpen" class="sidebar-scrim" aria-hidden="true" @click="closeNav" />
+    <aside id="main-sidebar" class="sidebar" :class="{ open: navOpen }">
+      <div class="sidebar-mobile-head">
+        <span>导航</span>
+        <button class="btn btn-sm" type="button" @click="closeNav">关闭</button>
+      </div>
       <div class="brand">
         <span class="brand-mark">iP</span>
         <div>
@@ -68,7 +111,13 @@ onMounted(async () => {
       </div>
 
       <nav class="nav">
-        <RouterLink v-for="item in nav" :key="item.to" :to="item.to" class="nav-link">
+        <RouterLink
+          v-for="item in nav"
+          :key="item.to"
+          :to="item.to"
+          class="nav-link"
+          @click="closeNav"
+        >
           {{ item.label }}
         </RouterLink>
       </nav>
@@ -80,6 +129,7 @@ onMounted(async () => {
           :key="tag.id"
           :to="{ path: '/', query: { tag: tag.name } }"
           class="tag-link"
+          @click="closeNav"
         >
           <span class="tag-name">{{ tag.name }}</span>
           <span class="tag-badge">{{ tag.count }}</span>

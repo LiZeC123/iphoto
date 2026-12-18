@@ -21,6 +21,8 @@ export const albumsApi = {
   update: (id: number, input: { name?: string; description?: string; rule_json?: unknown }) =>
     api.patch<Album>(`/albums/${id}`, input),
   remove: (id: number) => api.delete<{ deleted: number }>(`/albums/${id}`),
+  favorite: (id: number, value: boolean) =>
+    value ? api.put<Album>(`/albums/${id}/favorite`, {}) : api.delete<Album>(`/albums/${id}/favorite`),
   items: (id: number, page = 1, pageSize = 200, from = '', to = '') => {
     const search = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
     if (from) search.set('from', from)

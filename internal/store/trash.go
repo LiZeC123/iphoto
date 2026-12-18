@@ -58,7 +58,7 @@ func (s *Store) ListBatches(ctx context.Context, limit int) ([]Batch, error) {
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT b.id, b.source_path, b.started_at, b.finished_at, b.status, b.stats_json,
-			b.source, b.device_id,
+			b.source, b.device_id, b.mode,
 			(SELECT count(*) FROM import_items i WHERE i.batch_id = b.id)
 		FROM import_batches b ORDER BY b.id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -76,7 +76,7 @@ func (s *Store) ListBatches(ctx context.Context, limit int) ([]Batch, error) {
 			items    int64
 		)
 		if err := rows.Scan(&b.ID, &b.SourcePath, &b.StartedAt, &finished, &b.Status, &stats,
-			&b.Source, &deviceID, &items); err != nil {
+			&b.Source, &deviceID, &b.Mode, &items); err != nil {
 			return nil, err
 		}
 		b.FinishedAt = nullStringPtr(finished)

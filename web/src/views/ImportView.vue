@@ -3,16 +3,25 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { importApi } from '@/api/import'
 import { basename, errorMessage, settingsApi } from '@/api/settings'
-import type { DuplicateItem, ImportProgress, ImportScan, UnsupportedInfo } from '@/api/types'
+import type {
+  AlbumDirectoryScan,
+  DuplicateItem,
+  ImportProgress,
+  ImportScan,
+  UnsupportedInfo,
+} from '@/api/types'
 import PageShell from '@/components/PageShell.vue'
 import PhoneImportPanel from '@/components/PhoneImportPanel.vue'
 import TagSelector from '@/components/TagSelector.vue'
 import UnsupportedReport from '@/components/UnsupportedReport.vue'
+import { useCompactLayout } from '@/composables/useCompactLayout'
 import { formatBytes, formatPercent } from '@/utils/format'
 
 const path = ref('')
+const importMode = ref<'files' | 'albums'>('files')
 const importTags = ref<string[]>([])
 const scan = ref<ImportScan | null>(null)
+const albumScan = ref<AlbumDirectoryScan | null>(null)
 const scanning = ref(false)
 const starting = ref(false)
 const progress = ref<ImportProgress | null>(null)
@@ -20,12 +29,18 @@ const duplicates = ref<DuplicateItem[]>([])
 const error = ref('')
 const notice = ref('')
 const busy = ref(new Set<number>())
+const compact = useCompactLayout()
+const optionsOpen = ref(false)
 
 let timer: ReturnType<typeof setTimeout> | undefined
 
 const batchId = computed(() => progress.value?.batch_id ?? 0)
 const running = computed(() => progress.value?.status === 'running')
 const isPhone = computed(() => progress.value?.source === 'phone')
+const isAlbumImport = computed(() => (progress.value?.groups?.length ?? 0) > 0)
+const canStartAlbumImport = computed(
+  () => Boolean(albumScan.value && albumScan.value.issues.length === 0 && albumScan.value.total > 0),
+)
 const percent = computed(() =>
   formatPercent(progress.value?.processed ?? 0, progress.value?.total ?? 0),
 )
@@ -39,6 +54,14 @@ const STATUS_LABELS: Record<string, string> = {
   done: '已完成',
   cancelled: '已取消',
   failed: '失败',
+  interrupted: '已中断',
+}
+const GROUP_STATUS_LABELS: Record<string, string> = {
+  pending: '等待处理',
+  running: '导入中',
+  done: '已归属相册',
+  failed: '失败',
+  cancelled: '已取消',
   interrupted: '已中断',
 }
 const statusText = computed(() => {
@@ -84,9 +107,16 @@ async function doScan(): Promise<void> {
   notice.value = ''
   scanning.value = true
   try {
-    scan.value = await importApi.scan(path.value.trim())
+    scan.value = null
+    albumScan.value = null
+    if (importMode.value === 'albums') {
+      albumScan.value = await importApi.scanAlbums(path.value.trim())
+    } else {
+      scan.value = await importApi.scan(path.value.trim())
+    }
   } catch (err) {
     scan.value = null
+    albumScan.value = null
     error.value = errorMessage(err)
   } finally {
     scanning.value = false
@@ -98,8 +128,12 @@ async function startImport(): Promise<void> {
   notice.value = ''
   starting.value = true
   try {
-    const { batch_id } = await importApi.start(path.value.trim(), importTags.value)
+    const { batch_id } =
+      importMode.value === 'albums'
+        ? await importApi.startAlbums(path.value.trim(), importTags.value)
+        : await importApi.start(path.value.trim(), importTags.value)
     scan.value = null
+    albumScan.value = null
     duplicates.value = []
     progress.value = {
       batch_id,
@@ -113,6 +147,7 @@ async function startImport(): Promise<void> {
       unsupported: emptyUnsupported(),
       started_at: '',
     }
+    if (compact.value) optionsOpen.value = false
     clearTimer()
     timer = setTimeout(() => void refresh(batch_id), 300)
   } catch (err) {
@@ -120,6 +155,15 @@ async function startImport(): Promise<void> {
   } finally {
     starting.value = false
   }
+}
+
+function chooseImportMode(next: 'files' | 'albums'): void {
+  if (next === importMode.value) return
+  importMode.value = next
+  scan.value = null
+  albumScan.value = null
+  error.value = ''
+  notice.value = ''
 }
 
 async function cancelImport(): Promise<void> {
@@ -222,9 +266,38 @@ onBeforeUnmount(clearTimer)
 
 <template>
   <PageShell title="导入" subtitle="从本地目录或手机（PhoneDock）导入到 library/。">
+    <div class="import-modes" role="tablist" aria-label="本地导入模式">
+      <button
+        class="import-mode"
+        :class="{ active: importMode === 'files' }"
+        type="button"
+        role="tab"
+        :aria-selected="importMode === 'files'"
+        @click="chooseImportMode('files')"
+      >
+        递归导入目录
+      </button>
+      <button
+        class="import-mode"
+        :class="{ active: importMode === 'albums' }"
+        type="button"
+        role="tab"
+        :aria-selected="importMode === 'albums'"
+        @click="chooseImportMode('albums')"
+      >
+        按子目录导入相册
+      </button>
+    </div>
+
+    <div class="mobile-panel-toggle">
+      <button class="btn" type="button" :aria-expanded="optionsOpen" @click="optionsOpen = !optionsOpen">
+        {{ optionsOpen ? '收起导入选项' : '展开导入选项' }}
+      </button>
+    </div>
+    <div v-show="!compact || optionsOpen" class="import-options">
     <section class="panel">
       <div class="panel-head">
-        <h2>从本地目录导入</h2>
+        <h2>{{ importMode === 'albums' ? '按子目录导入为相册' : '从本地目录导入' }}</h2>
       </div>
       <label class="field-label" for="src-path">源目录</label>
       <div class="toolbar">
@@ -240,7 +313,12 @@ onBeforeUnmount(clearTimer)
         </button>
         <button
           class="btn btn-primary"
-          :disabled="starting || running || !path.trim()"
+          :disabled="
+            starting ||
+            running ||
+            !path.trim() ||
+            (importMode === 'albums' && !canStartAlbumImport)
+          "
           @click="startImport"
         >
           {{ starting ? '启动中…' : '开始导入' }}
@@ -253,11 +331,38 @@ onBeforeUnmount(clearTimer)
           >，<strong class="warn-text">{{ scan.unsupported.total }}</strong> 个文件类型不支持</template
         >。<span class="mono dim">{{ scan.path }}</span>
       </p>
+      <template v-if="albumScan">
+        <p class="hint">
+          结构预检：<strong>{{ albumScan.groups.length }}</strong> 个子目录，
+          <strong>{{ albumScan.total }}</strong> 个可导入文件。
+          <span class="mono dim">{{ albumScan.path }}</span>
+        </p>
+        <div v-if="albumScan.issues.length" class="banner error album-scan-issues" role="alert">
+          <strong>目录结构不符合要求，尚未导入任何文件：</strong>
+          <ul>
+            <li v-for="issue in albumScan.issues" :key="issue">{{ issue }}</li>
+          </ul>
+        </div>
+        <div v-else class="album-preview-list">
+          <div v-for="group in albumScan.groups" :key="group.source_path" class="album-preview-row">
+            <div>
+              <strong>{{ group.name }}</strong>
+              <span class="dim">{{ group.source_path }}</span>
+            </div>
+            <span>{{ group.file_count }} 张</span>
+          </div>
+        </div>
+      </template>
       <UnsupportedReport v-if="scan" :info="scan.unsupported" />
       <label class="field-label import-tag-label" for="import-tags">导入标签（可选）</label>
       <TagSelector id="import-tags" v-model="importTags" placeholder="选择或输入标签，导入完成后统一添加" />
 
-      <p class="hint dim">
+      <p v-if="importMode === 'albums'" class="hint dim">
+        指定目录下只能有一层相册子目录：每个直属子目录导入为同名普通相册，子目录里直接放图片，不能再有下一级目录。
+        同名普通相册会自动合并；同名智能相册、多个同名普通相册、空目录或根目录直属文件会在导入前报错，整批不写入。
+        图片仍按内容哈希去重，库内已有图片也会加入对应相册。标签只添加到本次新入库的文件。
+      </p>
+      <p v-else class="hint dim">
         支持 jpg/jpeg/png/gif/webp/bmp/tif/tiff/avif/heic/heif 与 mp4 视频，递归所有子目录；跳过隐藏文件与符号链接。源文件只读，不移动、不改名、不删除。
         mp4 会原样入库并可在详情页播放；缩略图需要系统安装 ffmpeg（未安装时显示 ▶ 占位，不影响播放）。
         动图 WebP 可导入和查看，但暂时不会生成网格缩略图；HEIC/HEIF 在查看器中由服务端转成 JPEG 预览（AVIF 浏览器原生支持）；标签只会添加到本次新导入的文件。
@@ -265,6 +370,7 @@ onBeforeUnmount(clearTimer)
     </section>
 
     <PhoneImportPanel :busy="running" @started="onPhoneStarted" />
+    </div>
 
     <p v-if="error" class="banner error">{{ error }}</p>
     <p v-if="notice" class="banner">{{ notice }}</p>
@@ -313,9 +419,34 @@ onBeforeUnmount(clearTimer)
 
       <UnsupportedReport :info="progress.unsupported" />
 
+      <div v-if="progress.groups?.length" class="album-group-results">
+        <h3>子目录相册</h3>
+        <div
+          v-for="group in progress.groups"
+          :key="group.id"
+          class="album-group-result"
+          :class="`is-${group.status}`"
+        >
+          <div>
+            <strong>{{ group.name }}</strong>
+            <span class="tag">{{ GROUP_STATUS_LABELS[group.status] ?? group.status }}</span>
+            <p v-if="group.error" class="hint warn-text">{{ group.error }}</p>
+          </div>
+          <RouterLink
+            v-if="group.album_id"
+            class="btn btn-sm"
+            :to="`/albums/${group.album_id}`"
+          >
+            查看相册
+          </RouterLink>
+        </div>
+      </div>
+
       <div v-if="!running" class="toolbar">
         <a v-if="batchId" class="btn" :href="reportUrl" download>导出 CSV 报告</a>
-        <button v-if="!isPhone" class="btn" @click="loadDuplicates(batchId)">刷新重复列表</button>
+        <button v-if="!isPhone && !isAlbumImport" class="btn" @click="loadDuplicates(batchId)">
+          刷新重复列表
+        </button>
         <button class="btn" @click="cleanup">清理导入历史</button>
       </div>
     </section>

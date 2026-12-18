@@ -20,7 +20,7 @@ import (
 	"iphoto/internal/timeparse"
 )
 
-// ErrBusy 表示已有导入批次在执行（导入串行，dev.md 5.4）。
+// ErrBusy 表示已有导入批次在执行（导入串行，docs/01-requirements.md 5.4）。
 var ErrBusy = errors.New("已有导入任务在执行")
 
 const workerCount = 3
@@ -57,14 +57,15 @@ type Snapshot struct {
 	FinishedAt       *string     `json:"finished_at,omitempty"`
 
 	// 以下字段用于手机导入；本地导入时为空/零值。
-	Source     string `json:"source"`
-	DeviceID   int64  `json:"device_id,omitempty"`
-	DeviceName string `json:"device_name,omitempty"`
-	Phase      string `json:"phase,omitempty"`
-	BytesTotal int64  `json:"bytes_total,omitempty"`
-	BytesDone  int64  `json:"bytes_done,omitempty"`
-	Unchanged  int64  `json:"unchanged"`
-	Checkpoint int64  `json:"checkpoint,omitempty"`
+	Source     string                   `json:"source"`
+	DeviceID   int64                    `json:"device_id,omitempty"`
+	DeviceName string                   `json:"device_name,omitempty"`
+	Phase      string                   `json:"phase,omitempty"`
+	BytesTotal int64                    `json:"bytes_total,omitempty"`
+	BytesDone  int64                    `json:"bytes_done,omitempty"`
+	Unchanged  int64                    `json:"unchanged"`
+	Checkpoint int64                    `json:"checkpoint,omitempty"`
+	Groups     []store.AlbumImportGroup `json:"groups,omitempty"`
 }
 
 // batchStats 是写入 import_batches.stats_json 的统计结构。
@@ -208,7 +209,12 @@ func (m *Manager) Progress(ctx context.Context, batchID int64) (Snapshot, error)
 	r := m.active
 	m.mu.Unlock()
 	if r != nil && r.id == batchID {
-		return r.snapshot(), nil
+		snap := r.snapshot()
+		groups, err := m.store.ListAlbumImportGroups(ctx, batchID)
+		if err == nil {
+			snap.Groups = groups
+		}
+		return snap, nil
 	}
 
 	b, err := m.store.GetBatch(ctx, batchID)
@@ -240,7 +246,7 @@ func (m *Manager) Progress(ctx context.Context, batchID int64) (Snapshot, error)
 	if b.DeviceID != nil {
 		deviceID = *b.DeviceID
 	}
-	return Snapshot{
+	snap := Snapshot{
 		BatchID:          b.ID,
 		Status:           b.Status,
 		Total:            total,
@@ -260,7 +266,12 @@ func (m *Manager) Progress(ctx context.Context, batchID int64) (Snapshot, error)
 		BytesDone:        stats.BytesDone,
 		Unchanged:        stats.Unchanged,
 		Checkpoint:       stats.Checkpoint,
-	}, nil
+	}
+	groups, err := m.store.ListAlbumImportGroups(ctx, batchID)
+	if err == nil {
+		snap.Groups = groups
+	}
+	return snap, nil
 }
 
 func normalizeUnsupported(u Unsupported) Unsupported {
@@ -361,6 +372,7 @@ const (
 type ingestResult struct {
 	Status  string // new | duplicate_skip | duplicate_pending | failed
 	Message string
+	Hash    string
 }
 
 // assetMeta 是入库时按数据源不同的附加信息。
@@ -561,7 +573,7 @@ func (m *Manager) recordResult(r *run, source, hash, status, message string) ing
 		m.log.Error("写入导入明细失败", "source", source, "err", err)
 	}
 	r.addResult(status, hash)
-	return ingestResult{Status: status, Message: message}
+	return ingestResult{Status: status, Message: message, Hash: hash}
 }
 
 // ResolveDuplicates 处理“跳过 / 替换”选择。
@@ -678,6 +690,7 @@ type run struct {
 	bytesDone  int64
 	unchanged  int64
 	checkpoint int64
+	mode       string
 }
 
 func (r *run) tagList() []string {

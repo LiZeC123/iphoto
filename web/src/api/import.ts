@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { DuplicateItem, ImportProgress, ImportScan } from './types'
+import type { AlbumDirectoryScan, DuplicateItem, ImportProgress, ImportScan } from './types'
 
 export interface ResolveResult {
   updated: number
@@ -11,6 +11,9 @@ export const importApi = {
   scan: (path: string) => api.post<ImportScan>('/import/scan', { path }),
   start: (path: string, tags: string[] = []) =>
     api.post<{ batch_id: number }>('/import/start', { path, tags }),
+  scanAlbums: (path: string) => api.post<AlbumDirectoryScan>('/import/albums/scan', { path }),
+  startAlbums: (path: string, tags: string[] = []) =>
+    api.post<{ batch_id: number }>('/import/albums/start', { path, tags }),
   active: () => api.get<{ batch_id: number }>('/import/active'),
   progress: (batchId: number) => api.get<ImportProgress>(`/import/${batchId}/progress`),
   cancel: (batchId: number) =>

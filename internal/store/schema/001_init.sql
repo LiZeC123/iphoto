@@ -1,4 +1,4 @@
--- dev.md 第 4 章数据模型。WAL / foreign_keys 等 PRAGMA 由 store.Open 设置。
+-- docs/01-requirements.md 第 4 章数据模型。WAL / foreign_keys 等 PRAGMA 由 store.Open 设置。
 
 CREATE TABLE IF NOT EXISTS assets (
   hash              TEXT PRIMARY KEY,
@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS operations (
   created_at TEXT NOT NULL
 );
 
--- 内置时间解析规则（dev.md 4.4 示例）。
+-- 内置时间解析规则（docs/01-requirements.md 4.4 示例）。
 INSERT INTO time_parse_rules (name, pattern, priority, enabled, builtin)
 SELECT 'IMG_日期时间', 'IMG_(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})_(?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})', 10, 1, 1
 WHERE NOT EXISTS (SELECT 1 FROM time_parse_rules);

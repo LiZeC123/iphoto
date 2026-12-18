@@ -1,4 +1,4 @@
-// Package search 解析图库搜索表达式（dev.md 10.1）。
+// Package search 解析图库搜索表达式（docs/01-requirements.md 10.1）。
 //
 // 语法：
 //

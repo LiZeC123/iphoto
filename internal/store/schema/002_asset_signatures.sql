@@ -1,4 +1,4 @@
--- 相似图片检测的指纹缓存（dev.md 第 19 章）。
+-- 相似图片检测的指纹缓存（docs/01-requirements.md 第 19 章）。
 -- 每个 (asset hash, algorithm) 只存一条，重复检测时直接复用，避免重复解码图片。
 
 CREATE TABLE IF NOT EXISTS asset_signatures (

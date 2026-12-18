@@ -19,6 +19,8 @@ type Batch struct {
 	Source string `json:"source"`
 	// DeviceID 仅手机导入批次有值。
 	DeviceID *int64 `json:"device_id,omitempty"`
+	// Mode 为 files（现有目录递归导入）或 albums（直属子目录导入成相册）。
+	Mode string `json:"mode"`
 }
 
 // ImportItem 对应 import_items。
@@ -71,7 +73,8 @@ func (s *Store) CreateBatchWithSource(ctx context.Context, sourcePath, startedAt
 	if err != nil {
 		return Batch{}, err
 	}
-	return Batch{ID: id, SourcePath: sourcePath, StartedAt: startedAt, Status: "running", Source: source, DeviceID: deviceID}, nil
+	return Batch{ID: id, SourcePath: sourcePath, StartedAt: startedAt, Status: "running", Source: source,
+		DeviceID: deviceID, Mode: "files"}, nil
 }
 
 // GetBatch 读取批次。
@@ -83,9 +86,9 @@ func (s *Store) GetBatch(ctx context.Context, id int64) (Batch, error) {
 		deviceID sql.NullInt64
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, source_path, started_at, finished_at, status, stats_json, source, device_id
+		`SELECT id, source_path, started_at, finished_at, status, stats_json, source, device_id, mode
 		 FROM import_batches WHERE id = ?`, id).
-		Scan(&b.ID, &b.SourcePath, &b.StartedAt, &finished, &b.Status, &stats, &b.Source, &deviceID)
+		Scan(&b.ID, &b.SourcePath, &b.StartedAt, &finished, &b.Status, &stats, &b.Source, &deviceID, &b.Mode)
 	if err != nil {
 		return Batch{}, err
 	}
@@ -116,6 +119,13 @@ func (s *Store) InterruptRunningBatches(ctx context.Context, finishedAt string) 
 		finishedAt)
 	if err != nil {
 		return 0, fmt.Errorf("标记中断批次: %w", err)
+	}
+	// 目录相册导入：批次中断后，未完成分组也不能继续处于 pending/running。
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE import_album_groups SET status = 'interrupted', finished_at = ?
+		WHERE status IN ('pending', 'running')
+		  AND batch_id IN (SELECT id FROM import_batches WHERE status = 'interrupted')`, finishedAt); err != nil {
+		return 0, fmt.Errorf("标记中断的相册导入分组: %w", err)
 	}
 	return res.RowsAffected()
 }

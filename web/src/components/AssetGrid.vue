@@ -179,7 +179,7 @@ interface Row {
   cells: Cell[]
 }
 
-// 按行虚拟化（dev.md 12.3）：每行固定高度，RecycleScroller 只渲染可视行。
+// 按行虚拟化（docs/01-requirements.md 12.3）：每行固定高度，RecycleScroller 只渲染可视行。
 const rows = computed<Row[]>(() => {
   const out: Row[] = []
   const cols = columns.value
@@ -253,7 +253,7 @@ const rows = computed<Row[]>(() => {
 
 <style scoped>
 .asset-grid {
-  height: calc(100dvh - 236px);
+  height: var(--asset-grid-height, calc(100dvh - 236px));
   min-height: 320px;
 }
 

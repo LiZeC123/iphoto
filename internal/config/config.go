@@ -1,5 +1,5 @@
 // Package config 提供写死的运行常量，并把 library / runtime 目录解析到
-// 可执行文件所在目录（见 dev.md 2.1 固定约定）。
+// 可执行文件所在目录（见 docs/01-requirements.md 2.1 固定约定）。
 package config
 
 import (

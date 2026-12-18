@@ -1,4 +1,4 @@
-// Package media 封装图片探测与缩略图生成（dev.md 第 6、7 章）。
+// Package media 封装图片探测与缩略图生成（docs/01-requirements.md 第 6、7 章）。
 package media
 
 import (
