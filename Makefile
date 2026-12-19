@@ -69,11 +69,8 @@ imeta: ## 构建图片元数据查看工具到 bin/imeta
 iphtool: ## 构建本地维护工具到 bin/iphtool
 	$(ENV) && go build -trimpath -o bin/iphtool ./cmd/iphtool
 
-release: web-build ## 交叉编译三平台单二进制到 dist/（VERSION 可指定）
-	$(ENV) && mkdir -p dist
-	$(ENV) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-darwin-arm64 ./cmd/app
-	$(ENV) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/iphoto-linux-amd64 ./cmd/app
-	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS_WIN)" -o dist/iphoto-windows-amd64.exe ./cmd/app
+release: web-build ## 构建并归档三平台发布包到 dist/（VERSION 可指定）
+	$(ENV) && bash scripts/package-release.sh "$(VERSION)"
 
 win: web-build ## 构建 Windows 平台单二进制到 dist/
 	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS_WIN)" -o dist/iphoto-windows-amd64.exe ./cmd/app

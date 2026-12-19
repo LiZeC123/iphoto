@@ -52,14 +52,11 @@ body {
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
+  flex: 0 0 auto;
+  object-fit: contain;
 }
 
 .brand small {
@@ -877,8 +874,6 @@ body {
   .mobile-brand .brand-mark {
     width: 29px;
     height: 29px;
-    border-radius: 8px;
-    font-size: 12px;
   }
 
   .mobile-brand-spacer {

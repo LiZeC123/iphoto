@@ -21,36 +21,43 @@
 
 ## 快速开始
 
-### 1. 获取可执行文件
+### 1. 获取发布包
 
-前往 [Releases](https://github.com/LiZeC123/iphoto/releases) 下载对应平台的文件：
+前往 [Releases](https://github.com/LiZeC123/iphoto/releases) 下载对应平台的压缩包：
 
 | 平台                   | 文件                       |
 | ---------------------- | -------------------------- |
-| macOS（Apple Silicon） | `iphoto-darwin-arm64`      |
-| Windows（x64）         | `iphoto-windows-amd64.exe` |
-| Linux（x64）           | `iphoto-linux-amd64`       |
+| macOS（Apple Silicon） | `iphoto-darwin-arm64.tar.gz` |
+| Windows（x64）         | `iphoto-windows-amd64.zip`   |
+| Linux（x64）           | `iphoto-linux-amd64.tar.gz`  |
 
-前端已经内嵌在可执行文件里，运行时不需要安装 Go、Node 或 npm。
+每个发布包都包含项目主程序`iphoto`、辅助工具`imeta`和`iphtool`、以及其他必要的文档文件。前端已经内嵌在`iphoto`里，运行时不需要安装 Go、Node 或 npm等任何依赖。
 
 > 当前构建未做代码签名/公证。macOS 首次打开若被系统拦截，可右键选择「打开」，或执行
-> `xattr -d com.apple.quarantine ./iphoto-darwin-arm64`；Windows 若出现 SmartScreen 提示，
+> `xattr -d com.apple.quarantine ./iphoto`；Windows 若出现 SmartScreen 提示，
 > 选择「更多信息 → 仍要运行」。
 
 ### 2. 启动
 
-把可执行文件放到一个**固定的、可写的目录**再运行。程序会在可执行文件旁边创建：
+解压发布包，把解压后的iphoto文件放到一个**固定的、可写的目录**再运行。程序会在 iphoto
+可执行文件旁边创建：
 
 - `library/`：数据库与原图，**唯一需要备份的目录**；
 - `runtime/`：缩略图、预览、回收站、日志、导出，删掉也能重建。
 
 ```bash
-# macOS / Linux
-chmod +x ./iphoto-darwin-arm64
-./iphoto-darwin-arm64
+# macOS（Apple Silicon）
+tar -xzf iphoto-darwin-arm64.tar.gz
+cd iphoto-darwin-arm64
+./iphoto
+
+# Linux（x64）
+tar -xzf iphoto-linux-amd64.tar.gz
+cd iphoto-linux-amd64
+./iphoto
 ```
 
-Windows 直接双击 `iphoto-windows-amd64.exe`。
+Windows 解压 `iphoto-windows-amd64.zip` 后，双击目录内的 `iphoto-windows-amd64.exe`。
 
 启动后会自动打开浏览器访问 `http://127.0.0.1:18765`。端口固定；非 Windows 平台若端口已被占用会直接启动失败，Windows 则会打开已有地址并退出；不想要自动开浏览器时加 `-no-browser`。
 
@@ -195,7 +202,7 @@ Token 以明文保存在 `library/library.sqlite` 的 `phone_devices.token`（�
 
 ## 发布 Release
 
-推送 `v*` tag 会自动触发 [`.github/workflows/release.yml`](./.github/workflows/release.yml)，在 GitHub Actions 中构建三平台可执行文件并创建 Release：
+推送 `v*` tag 会自动触发 [`.github/workflows/release.yml`](./.github/workflows/release.yml)，在 GitHub Actions 中构建三平台发布包并创建 Release：
 
 ```bash
 git tag v0.1.0
@@ -206,19 +213,25 @@ git push origin v0.1.0
 
 | 平台                   | 文件                       |
 | ---------------------- | -------------------------- |
-| macOS（Apple Silicon） | `iphoto-darwin-arm64`      |
-| Windows（x64）         | `iphoto-windows-amd64.exe` |
-| Linux（x64）           | `iphoto-linux-amd64`       |
+| macOS（Apple Silicon） | `iphoto-darwin-arm64.tar.gz` |
+| Windows（x64）         | `iphoto-windows-amd64.zip`   |
+| Linux（x64）           | `iphoto-linux-amd64.tar.gz`  |
+
+归档的顶层目录与归档同名（不带扩展名），目录内并排放置：
+
+- iphoto、`imeta`、`iphtool`（Windows 均带 `.exe`）；
+- `README.md`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`logo.png`。
 
 说明：
 
 - 版本号取 tag 去掉 `v` 前缀（`v1.2.3` → `1.2.3`），运行时在 `/api/health` 与日志中可见。
-- 重跑同一个 tag 的 workflow 会覆盖已有 Release 资产，不会因为 Release 已存在而失败。
+- 重跑同一个 tag 的 workflow 会覆盖同名归档，并移除迁移前按旧格式发布的裸二进制资产。
 - 使用仓库自带的 `GITHUB_TOKEN`（`contents: write`），不需要额外配置 PAT 或 Secret；若仓库的 Actions 默认权限被设为只读，需要到 Settings → Actions → General 调整为可写。
 - workflow 文件必须先合并到默认分支；tag 必须指向包含该 workflow 的提交，否则不会触发。
 - Release 正文由 GitHub 自动生成（`--generate-notes`）。
 
-本地构建时，`make release` 的版本取当前提交最近的 `v*` tag（去掉 `v` 前缀）；没有 tag 时使用 `dev`。也可以显式覆盖：
+本地 `make release` 会生成同样结构的三个归档到 `dist/`。版本取当前提交最近的 `v*` tag（去掉
+`v` 前缀）；没有 tag 时使用 `dev`。也可以显式覆盖：
 
 ```bash
 make release VERSION=1.2.3
@@ -232,6 +245,7 @@ make release VERSION=1.2.3
 - Node.js 26（见 `.nvmrc`）
 - npm
 - 可选：ffmpeg（视频缩略图）
+- 打包发布包时还需要 `tar`、`zip`（macOS/Linux 通常已自带）
 
 ```bash
 source scripts/env.sh      # 把 Go/npm 缓存指向项目内 .cache/（本仓库开发脚本）
@@ -260,7 +274,7 @@ make dev-web               # http://127.0.0.1:5173（/api 代理到后端）
 | `make verify`                                            | 一键环境自检（构建 + 启动 + 健康检查）                     |
 | `make imeta`                                             | 构建图片元数据查看工具 `bin/imeta`                         |
 | `make iphtool`                                           | 构建本地维护工具 `bin/iphtool`                             |
-| `make release`                                           | 交叉编译 macOS(arm64)、Linux(x64)、Windows(x64) 到 `dist/` |
+| `make release`                                           | 构建并归档三平台发布包到 `dist/`                           |
 | `make clean` / `make clean-cache`                        | 清理产物 / 清理工具链缓存                                  |
 
 ## 技术细节
@@ -290,6 +304,7 @@ iphoto/
 ├── docs/06-browse-ux-and-maintenance-cli.md # 浏览交互优化与本地维护 CLI
 ├── ENVIRONMENT.md             # 环境、权限与验证记录
 ├── Makefile                   # 构建/运行/自检/发布入口
+├── logo.png                   # README、网页 favicon 与导航品牌图标的源文件
 ├── cmd/app/main.go            # 启动：目录 → 日志 → DB → 修复 → HTTP
 ├── cmd/imeta/main.go          # 独立元数据查看 CLI（构建产物 bin/imeta）
 ├── cmd/iphtool/main.go        # 本地维护 CLI（构建产物 bin/iphtool）
@@ -311,7 +326,7 @@ iphoto/
 │   ├── src/components/        # AssetGrid、PhotoViewer、MetadataOverlay、AssetThumb 等
 │   ├── src/views/             # 图库/浏览/时间线/相似图片/相册/详情/标签/导入/回收站/设置
 │   └── dist/.gitkeep          # 占位；make web-build 生成真实产物
-└── scripts/{env,verify-env}.sh
+└── scripts/{env,verify-env,package-release}.sh
 ```
 
 运行期数据（均已 `.gitignore`）：`library/`（**唯一需要备份**）、`runtime/`（可删，含缩略图、预览图、回收站、日志、导出）、`.cache/`（工具链缓存）、`bin/`（产物）、`dist/`（发布产物）。
@@ -351,6 +366,9 @@ make imeta
 ./bin/imeta /path/to/photos             # 递归解析目录下所有 PNG/JPEG
 ```
 
+发布包内 `imeta` 与 iphoto 位于同一目录，解压后可直接运行 `./imeta ...`（Windows 为
+`imeta.exe`），不需要安装 Go 或执行 `make imeta`。
+
 - 目录模式按魔数识别图片，不依赖扩展名；其它文件计入「跳过」，隐藏文件/目录与符号链接不参与。
 - 支持 `-max-chunk-size`、`-decompress-limit`、`-no-crc`、`-no-printable`、`-timeout`。
 - 退出码：`0` 全部成功；`1` 有文件解析失败；`2` 参数错误。
@@ -365,6 +383,9 @@ make iphtool
 ./bin/iphtool --base-dir . clean-history     # 预览终态导入历史，输入大写 Y 确认后清理
 ./bin/iphtool --base-dir . clean-derived     # 预览失去资产记录的缩略图/预览图，输入大写 Y 确认后清理
 ```
+
+发布包内 `iphtool` 与 iphoto 位于同一目录，解压后可直接运行 `./iphtool ...`（Windows 为
+`iphtool.exe`），不需要安装 Go 或执行 `make iphtool`。
 
 - 两个命令都会先列出预览；只有输入大写 `Y` 才执行，其它任意输入都会取消。
 - 全局选项写在命令名之前：`--base-dir DIR` 可指定数据基准目录，`--json` 输出最终 JSON 报告；`clean-history --older-than 30d` 只清理更早的批次。

@@ -1,6 +1,6 @@
 name: release
 
-# 推送 v* tag 时自动构建三平台可执行文件并创建 GitHub Release。
+# 推送 v* tag 时自动构建三平台发布包（iphoto、CLI 与随包文档）并创建 GitHub Release。
 # 首次使用前请确保本文件已合并到默认分支，且 tag 指向包含本文件的提交。
 on:
   push:
@@ -34,8 +34,8 @@ jobs:
         working-directory: web
         run: npm ci --no-audit --no-fund
 
-      - name: Build release binaries
-        # tag v1.2.3 → 二进制版本 1.2.3
+      - name: Build release archives
+        # tag v1.2.3 → 二进制版本 1.2.3；dist/ 中是三个平台的压缩包。
         run: make release VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Publish GitHub release
@@ -43,8 +43,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # 重跑同一 tag 的 workflow 时覆盖旧资产，避免 “release already exists”。
+            # 重跑同一 tag 时覆盖同名归档；迁移前留下的裸二进制不再保留。
+            existing_assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            for asset in iphoto-darwin-arm64 iphoto-linux-amd64 iphoto-windows-amd64.exe; do
+              if printf '%s\n' "$existing_assets" | grep -Fxq "$asset"; then
+                gh release delete-asset "$TAG" "$asset" --yes
+              fi
+            done
             gh release upload "$TAG" dist/* --clobber
           else
             gh release create "$TAG" dist/* \

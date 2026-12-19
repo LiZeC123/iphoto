@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import brandLogoUrl from '../../logo.png'
 import { tagsApi } from '@/api/tags'
 import type { Tag } from '@/api/types'
 import { ensureHealth, health, healthError, hiddenMode } from '@/state/session'
@@ -91,7 +92,7 @@ function closeNav(): void {
         ☰
       </button>
       <RouterLink to="/browse" class="mobile-brand" @click="closeNav">
-        <span class="brand-mark">iP</span>
+        <img class="brand-mark" :src="brandLogoUrl" alt="" aria-hidden="true" />
         <strong>iPhoto</strong>
       </RouterLink>
       <span class="mobile-brand-spacer" aria-hidden="true" />
@@ -103,7 +104,7 @@ function closeNav(): void {
         <button class="btn btn-sm" type="button" @click="closeNav">关闭</button>
       </div>
       <div class="brand">
-        <span class="brand-mark">iP</span>
+        <img class="brand-mark" :src="brandLogoUrl" alt="" aria-hidden="true" />
         <div>
           <strong>iPhoto</strong>
           <small>本地图片库</small>
