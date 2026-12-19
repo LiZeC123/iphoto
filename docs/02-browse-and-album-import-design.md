@@ -1,6 +1,8 @@
 # 浏览优先、目录相册导入与移动端适配技术方案
 
 > 状态：已实现，等待真实手机人工验收。需求基线见 [01-requirements.md](01-requirements.md)。
+> 后续的相册查询优化、浏览模式文案调整、「我的收藏」、相册主页操作和列表返回恢复见
+> [05-album-browse-performance-and-favorites.md](05-album-browse-performance-and-favorites.md)。
 
 ## 1. 目标与已确认口径
 

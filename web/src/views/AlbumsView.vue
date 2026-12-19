@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { albumsApi } from '@/api/albums'
 import { errorMessage } from '@/api/settings'
 import type { Album } from '@/api/types'
+import AlbumCardActions from '@/components/AlbumCardActions.vue'
 import AssetThumb from '@/components/AssetThumb.vue'
 import PageShell from '@/components/PageShell.vue'
 import TagSelector from '@/components/TagSelector.vue'
 import { useCompactLayout } from '@/composables/useCompactLayout'
+import {
+  saveAlbumListForDetail,
+  takeAlbumListRestore,
+  type AlbumListSnapshot,
+} from '@/state/albumList'
 import { buildRule } from '@/utils/smartRule'
 
 const router = useRouter()
@@ -22,6 +28,10 @@ const error = ref('')
 const notice = ref('')
 const compact = useCompactLayout()
 const createOpen = ref(false)
+const menuAlbumId = ref<number | null>(null)
+const favoriteBusyId = ref<number | null>(null)
+const deleteBusyId = ref<number | null>(null)
+let viewActive = true
 
 const form = ref({
   name: '',
@@ -34,6 +44,7 @@ const form = ref({
 
 async function load(): Promise<void> {
   loading.value = true
+  error.value = ''
   try {
     albums.value = (await albumsApi.list(q.value, type.value)).items
   } catch (err) {
@@ -78,10 +89,114 @@ async function create(): Promise<void> {
 }
 
 function open(album: Album): void {
+  menuAlbumId.value = null
+  const main = document.querySelector<HTMLElement>('.main')
+  saveAlbumListForDetail({
+    q: q.value,
+    type: type.value,
+    albums: albums.value,
+    mainScrollTop: main?.scrollTop ?? 0,
+    windowScrollY: window.scrollY,
+  })
   void router.push(`/albums/${album.id}`)
 }
 
-onMounted(load)
+function replaceAlbum(updated: Album): void {
+  const index = albums.value.findIndex((album) => album.id === updated.id)
+  if (index < 0) return
+  albums.value[index] = updated
+  albums.value = [...albums.value]
+}
+
+async function toggleFavorite(album: Album): Promise<void> {
+  if (favoriteBusyId.value !== null || deleteBusyId.value !== null) return
+  menuAlbumId.value = null
+  favoriteBusyId.value = album.id
+  error.value = ''
+  notice.value = ''
+  try {
+    const updated = await albumsApi.favorite(album.id, !album.favorite)
+    replaceAlbum(updated)
+    notice.value = updated.favorite ? '已收藏该相册' : '已取消收藏'
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    if (favoriteBusyId.value === album.id) favoriteBusyId.value = null
+  }
+}
+
+async function deleteAlbum(album: Album): Promise<void> {
+  if (deleteBusyId.value !== null || favoriteBusyId.value !== null) return
+  menuAlbumId.value = null
+  deleteBusyId.value = album.id
+  error.value = ''
+  notice.value = ''
+  try {
+    if (!window.confirm(`删除相册「${album.name}」？图片不会被删除。`)) return
+    await albumsApi.remove(album.id)
+    albums.value = albums.value.filter((item) => item.id !== album.id)
+    notice.value = '已删除相册'
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    if (deleteBusyId.value === album.id) deleteBusyId.value = null
+  }
+}
+
+function closeAlbumMenu(): void {
+  menuAlbumId.value = null
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeAlbumMenu()
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()))
+}
+
+async function restoreScroll(snapshot: AlbumListSnapshot): Promise<void> {
+  await nextTick()
+  await nextFrame()
+  if (!viewActive) return
+  const main = document.querySelector<HTMLElement>('.main')
+  if (main) main.scrollTop = snapshot.mainScrollTop
+  window.scrollTo({ left: window.scrollX, top: snapshot.windowScrollY, behavior: 'auto' })
+  // 浏览器可能在本帧尚未完成原生历史滚动恢复；再校正一帧，保证落在原位置。
+  await nextFrame()
+  if (!viewActive) return
+  const settledMain = document.querySelector<HTMLElement>('.main')
+  if (settledMain) settledMain.scrollTop = snapshot.mainScrollTop
+  window.scrollTo({ left: window.scrollX, top: snapshot.windowScrollY, behavior: 'auto' })
+}
+
+async function initialize(): Promise<void> {
+  const snapshot = takeAlbumListRestore()
+  if (!snapshot) {
+    await load()
+    return
+  }
+  q.value = snapshot.q
+  type.value = snapshot.type
+  albums.value = snapshot.albums
+  loading.value = false
+  error.value = ''
+  notice.value = ''
+  await restoreScroll(snapshot)
+}
+
+onMounted(() => {
+  viewActive = true
+  document.addEventListener('click', closeAlbumMenu)
+  document.addEventListener('keydown', onKeydown)
+  void initialize()
+})
+
+onBeforeUnmount(() => {
+  viewActive = false
+  document.removeEventListener('click', closeAlbumMenu)
+  document.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
@@ -152,24 +267,41 @@ onMounted(load)
     <p v-if="notice" class="banner">{{ notice }}</p>
 
     <div v-if="albums.length" class="album-grid">
-      <button
+      <article
         v-for="album in albums"
         :key="album.id"
-        type="button"
         class="album-card"
-        @click="open(album)"
       >
-        <span class="album-cover">
-          <AssetThumb v-if="album.cover_hash" :hash="album.cover_hash" :alt="album.name" />
-          <span v-else class="album-cover-empty">{{ album.type === 'smart' ? '智能' : '空相册' }}</span>
-          <span class="album-type">{{ album.type === 'smart' ? '智能' : '普通' }}</span>
-        </span>
-        <span class="album-info">
-          <strong>{{ album.name }}</strong>
-          <span class="dim">{{ album.count }} 张</span>
-          <span v-if="album.description" class="album-desc dim">{{ album.description }}</span>
-        </span>
-      </button>
+        <button
+          type="button"
+          class="album-card-open"
+          :disabled="deleteBusyId === album.id"
+          :aria-label="`打开相册 ${album.name}`"
+          @click="open(album)"
+        >
+          <span class="album-cover">
+            <AssetThumb v-if="album.cover_hash" :hash="album.cover_hash" :alt="album.name" />
+            <span v-else class="album-cover-empty">
+              {{ album.type === 'smart' ? '智能' : '空相册' }}
+            </span>
+            <span class="album-type">{{ album.type === 'smart' ? '智能' : '普通' }}</span>
+          </span>
+          <span class="album-info">
+            <strong>{{ album.name }}</strong>
+            <span class="dim">{{ album.count }} 张</span>
+            <span v-if="album.description" class="album-desc dim">{{ album.description }}</span>
+          </span>
+        </button>
+        <AlbumCardActions
+          :album="album"
+          :favorite-busy="favoriteBusyId === album.id"
+          :delete-busy="deleteBusyId === album.id"
+          :menu-open="menuAlbumId === album.id"
+          @favorite="toggleFavorite(album)"
+          @toggle-menu="menuAlbumId = menuAlbumId === album.id ? null : album.id"
+          @delete="deleteAlbum(album)"
+        />
+      </article>
     </div>
 
     <div v-else-if="!loading" class="empty">
@@ -216,7 +348,13 @@ onMounted(load)
 }
 
 .album-card {
+  position: relative;
+  min-width: 0;
+}
+
+.album-card-open {
   display: flex;
+  width: 100%;
   flex-direction: column;
   overflow: hidden;
   padding: 0;
@@ -229,8 +367,13 @@ onMounted(load)
   cursor: pointer;
 }
 
-.album-card:hover {
+.album-card:hover .album-card-open {
   border-color: #3a4450;
+}
+
+.album-card-open:disabled {
+  cursor: progress;
+  opacity: 0.6;
 }
 
 .album-cover {
@@ -264,7 +407,8 @@ onMounted(load)
 .album-type {
   position: absolute;
   top: 8px;
-  right: 8px;
+  /* 给卡片右上角的操作菜单按钮留出位置。 */
+  right: 52px;
   padding: 2px 8px;
   border-radius: 999px;
   background: rgba(20, 22, 26, 0.75);

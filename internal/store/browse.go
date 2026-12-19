@@ -26,7 +26,7 @@ func (s *Store) VisibleAlbumHashes(ctx context.Context, albumID int64) ([]string
 		return []string{}, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT ai.hash FROM album_items ai JOIN assets a ON a.hash = ai.hash
+		SELECT ai.hash FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
 		WHERE ai.album_id = ? AND a.status = 'ready'
 		ORDER BY ai.position ASC, ai.added_at ASC, ai.hash`, albumID)
 	if err != nil {

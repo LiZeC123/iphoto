@@ -50,8 +50,13 @@ func scanAlbum(row rowScanner) (Album, error) {
 	return album, nil
 }
 
-// ListAlbums 支持名称/描述搜索与类型过滤，并计算每个相册的图片数。
-func (s *Store) ListAlbums(ctx context.Context, q, typ string) ([]Album, error) {
+// albumQueryer 由 *sql.DB 和 *sql.Tx 共同实现，便于让一组相册查询共享同一读快照。
+type albumQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func albumWhere(q, typ string) ([]string, []any, error) {
 	where := []string{"1 = 1"}
 	args := make([]any, 0, 3)
 	if q = strings.TrimSpace(q); q != "" {
@@ -61,15 +66,25 @@ func (s *Store) ListAlbums(ctx context.Context, q, typ string) ([]Album, error) 
 	}
 	if typ != "" {
 		if typ != "manual" && typ != "smart" {
-			return nil, ErrAlbumType
+			return nil, nil, ErrAlbumType
 		}
 		where = append(where, "a.type = ?")
 		args = append(args, typ)
 	}
+	return where, args, nil
+}
 
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+albumColumns+` FROM albums a WHERE `+strings.Join(where, " AND ")+
-			` ORDER BY a.created_at DESC, a.id DESC`, args...)
+func queryAlbumHeaders(ctx context.Context, q albumQueryer, where []string, args []any,
+	order string, limit int,
+) ([]Album, error) {
+	query := `SELECT ` + albumColumns + ` FROM albums a WHERE ` + strings.Join(where, " AND ") +
+		` ORDER BY ` + order
+	queryArgs := append([]any(nil), args...)
+	if limit > 0 {
+		query += ` LIMIT ?`
+		queryArgs = append(queryArgs, limit)
+	}
+	rows, err := q.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("查询相册: %w", err)
 	}
@@ -86,22 +101,366 @@ func (s *Store) ListAlbums(ctx context.Context, q, typ string) ([]Album, error) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	return out, nil
+}
 
-	for i := range out {
-		count, err := s.albumCount(ctx, out[i])
-		if err != nil {
-			return nil, err
-		}
-		out[i].Count = count
-		cover, err := s.albumCover(ctx, out[i])
-		if err != nil {
-			return nil, err
-		}
-		if cover != nil {
-			out[i].CoverHash = cover
+// ListAlbumHeaders 返回列表所需的基本字段，但不计算 Count 和自动封面。
+// 只需要抽样或分页的调用方应先使用它，再只为最终返回的相册调用 FillAlbumStats。
+func (s *Store) ListAlbumHeaders(ctx context.Context, q, typ string) ([]Album, error) {
+	where, args, err := albumWhere(q, typ)
+	if err != nil {
+		return nil, err
+	}
+	return queryAlbumHeaders(ctx, s.db, where, args, "a.created_at DESC, a.id DESC", 0)
+}
+
+// ListAlbums 支持名称/描述搜索与类型过滤，并计算每个相册的图片数与自动封面。
+// 基本信息、数量和封面在同一个读事务中完成。
+func (s *Store) ListAlbums(ctx context.Context, q, typ string) ([]Album, error) {
+	where, args, err := albumWhere(q, typ)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("开始相册查询: %w", err)
+	}
+	defer tx.Rollback()
+
+	albums, err := queryAlbumHeaders(ctx, tx, where, args, "a.created_at DESC, a.id DESC", 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := fillAlbumStats(ctx, tx, albums); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交相册查询: %w", err)
+	}
+	return albums, nil
+}
+
+// FillAlbumStats 为一批已读取的相册补齐 Count 和缺失的自动封面。
+// 普通相册使用与相册数无关的批量查询；智能相册仍需按规则计算，但会合并到少量批量 SQL。
+func (s *Store) FillAlbumStats(ctx context.Context, albums []Album) error {
+	if len(albums) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始相册统计: %w", err)
+	}
+	defer tx.Rollback()
+	if err := fillAlbumStats(ctx, tx, albums); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RecentAlbumCursor 是“最新相册”的单向游标。
+type RecentAlbumCursor struct {
+	CreatedAt string
+	ID        int64
+}
+
+// FavoriteAlbumCursor 是“我的收藏”的单向游标。
+// LastVisitedAt 为 nil 表示当前页最后一项从未被访问。
+type FavoriteAlbumCursor struct {
+	LastVisitedAt *string
+	ID            int64
+}
+
+// ListRecentAlbumHeaders 使用 (created_at, id) 游标只读取一页最新相册，
+// 同时返回游标之后剩余（含本页）的相册总数；不计算数量和封面。
+func (s *Store) ListRecentAlbumHeaders(ctx context.Context, after *RecentAlbumCursor, limit int) ([]Album, int, error) {
+	where := []string{"1 = 1"}
+	var args []any
+	if after != nil {
+		where = append(where, `(a.created_at < ? OR (a.created_at = ? AND a.id < ?))`)
+		args = append(args, after.CreatedAt, after.CreatedAt, after.ID)
+	}
+	return s.listAlbumHeadersPage(ctx, where, args, "a.created_at DESC, a.id DESC", limit)
+}
+
+// ListFavoriteAlbumHeaders 只返回已收藏相册，按最近访问时间从早到晚排序：
+// 从未访问（last_visited_at IS NULL）最前，相同时刻按 id 升序。
+// 同时返回游标之后剩余（含本页）的收藏相册总数；不计算数量和封面。
+func (s *Store) ListFavoriteAlbumHeaders(ctx context.Context, after *FavoriteAlbumCursor, limit int) ([]Album, int, error) {
+	where := []string{"a.favorite = 1"}
+	var args []any
+	if after != nil {
+		if after.LastVisitedAt == nil {
+			where = append(where, `((a.last_visited_at IS NULL AND a.id > ?) OR a.last_visited_at IS NOT NULL)`)
+			args = append(args, after.ID)
+		} else {
+			where = append(where,
+				`(a.last_visited_at IS NOT NULL AND (a.last_visited_at > ? OR (a.last_visited_at = ? AND a.id > ?)))`)
+			args = append(args, *after.LastVisitedAt, *after.LastVisitedAt, after.ID)
 		}
 	}
-	return out, nil
+	return s.listAlbumHeadersPage(ctx, where, args, "a.last_visited_at ASC, a.id ASC", limit)
+}
+
+func (s *Store) listAlbumHeadersPage(
+	ctx context.Context, where []string, args []any, order string, limit int,
+) ([]Album, int, error) {
+	clause := strings.Join(where, " AND ")
+	var total int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM albums a WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计相册列表: %w", err)
+	}
+	albums, err := queryAlbumHeaders(ctx, s.db, where, args, order, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	return albums, total, nil
+}
+
+const albumStatsChunkSize = 400
+
+const (
+	manualAlbumCountsSQL = `
+		SELECT ai.album_id, count(*)
+		FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
+		WHERE ai.album_id IN (%s) AND a.status = 'ready'
+		GROUP BY ai.album_id`
+
+	manualAlbumCoversSQL = `
+		SELECT al.id AS album_id, (
+			SELECT a.hash
+			FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
+			WHERE ai.album_id = al.id AND a.status = 'ready'
+			ORDER BY a.original_name COLLATE NOCASE ASC, a.hash ASC
+			LIMIT 1
+		) AS cover_hash
+		FROM albums al
+		WHERE al.id IN (%s)`
+)
+
+// CROSS JOIN 固定从 album_items 的 (album_id, hash) 主键开始查找。
+// 普通 JOIN 在这两个带 IN 的批量查询中可能被 SQLite 优化成先扫描 status='ready'
+// 的全部 assets，再为每张图探测相册；数据量大时会让一次查询从毫秒退化到十几秒。
+// 封面查询保留每相册 LIMIT 1，避免窗口函数为所有成员统一排序的额外开销。
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+func fillAlbumStats(ctx context.Context, q albumQueryer, albums []Album) error {
+	if len(albums) == 0 {
+		return nil
+	}
+	indexByID := make(map[int64]int, len(albums))
+	for i := range albums {
+		indexByID[albums[i].ID] = i
+	}
+
+	manualIDs := make([]int64, 0, len(albums))
+	manualCoverIDs := make([]int64, 0, len(albums))
+	for _, album := range albums {
+		if album.Type != "manual" {
+			continue
+		}
+		manualIDs = append(manualIDs, album.ID)
+		if album.CoverHash == nil {
+			manualCoverIDs = append(manualCoverIDs, album.ID)
+		}
+	}
+	if err := fillManualAlbumCounts(ctx, q, manualIDs, albums, indexByID); err != nil {
+		return err
+	}
+	if err := fillManualAlbumCovers(ctx, q, manualCoverIDs, albums, indexByID); err != nil {
+		return err
+	}
+	return fillSmartAlbumStats(ctx, q, albums, indexByID)
+}
+
+func fillManualAlbumCounts(
+	ctx context.Context, q albumQueryer, ids []int64, albums []Album, indexByID map[int64]int,
+) error {
+	counts := make(map[int64]int, len(ids))
+	for start := 0; start < len(ids); start += albumStatsChunkSize {
+		end := start + albumStatsChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := q.QueryContext(ctx,
+			fmt.Sprintf(manualAlbumCountsSQL, placeholders(len(chunk))), args...)
+		if err != nil {
+			return fmt.Errorf("批量统计普通相册: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			var count int
+			if err := rows.Scan(&id, &count); err != nil {
+				rows.Close()
+				return err
+			}
+			counts[id] = count
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		albums[indexByID[id]].Count = counts[id]
+	}
+	return nil
+}
+
+func fillManualAlbumCovers(
+	ctx context.Context, q albumQueryer, ids []int64, albums []Album, indexByID map[int64]int,
+) error {
+	for start := 0; start < len(ids); start += albumStatsChunkSize {
+		end := start + albumStatsChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := q.QueryContext(ctx,
+			fmt.Sprintf(manualAlbumCoversSQL, placeholders(len(chunk))), args...)
+		if err != nil {
+			return fmt.Errorf("批量查询普通相册封面: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			var hash sql.NullString
+			if err := rows.Scan(&id, &hash); err != nil {
+				rows.Close()
+				return err
+			}
+			idx, ok := indexByID[id]
+			// 显式封面优先；只有自动封面缺失时才补齐。
+			if ok && hash.Valid && albums[idx].CoverHash == nil {
+				v := hash.String
+				albums[idx].CoverHash = &v
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type smartAlbumStat struct {
+	id        int64
+	clause    string
+	args      []any
+	needCover bool
+}
+
+func fillSmartAlbumStats(ctx context.Context, q albumQueryer, albums []Album, indexByID map[int64]int) error {
+	targets := make([]smartAlbumStat, 0)
+	for i := range albums {
+		if albums[i].Type != "smart" || albums[i].RuleJSON == nil {
+			continue
+		}
+		root, err := parseSmartRule(*albums[i].RuleJSON)
+		if err != nil {
+			return err
+		}
+		clause, args, err := buildSmartWhere(root)
+		if err != nil {
+			return err
+		}
+		targets = append(targets, smartAlbumStat{
+			id:        albums[i].ID,
+			clause:    clause,
+			args:      args,
+			needCover: albums[i].CoverHash == nil,
+		})
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	const maxArgsPerQuery = 500
+	var (
+		sqlText  strings.Builder
+		args     []any
+		branches int
+	)
+	flush := func() error {
+		if branches == 0 {
+			return nil
+		}
+		rows, err := q.QueryContext(ctx, sqlText.String(), args...)
+		if err != nil {
+			return fmt.Errorf("批量统计智能相册: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			var count int
+			var cover sql.NullString
+			if err := rows.Scan(&id, &count, &cover); err != nil {
+				rows.Close()
+				return err
+			}
+			idx, ok := indexByID[id]
+			if !ok {
+				continue
+			}
+			albums[idx].Count = count
+			if cover.Valid && albums[idx].CoverHash == nil {
+				v := cover.String
+				albums[idx].CoverHash = &v
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		sqlText.Reset()
+		args = nil
+		branches = 0
+		return nil
+	}
+
+	for _, target := range targets {
+		branch := `SELECT ? AS album_id, (SELECT count(*) FROM assets a
+			WHERE a.status = 'ready' AND ` + target.clause + `) AS count`
+		branchArgs := []any{target.id}
+		branchArgs = append(branchArgs, target.args...)
+		if target.needCover {
+			branch += `, (SELECT a.hash FROM assets a
+				WHERE a.status = 'ready' AND ` + target.clause + `
+				ORDER BY ` + assetSorts["taken_at_desc"] + ` LIMIT 1) AS cover_hash`
+			branchArgs = append(branchArgs, target.args...)
+		} else {
+			branch += `, NULL AS cover_hash`
+		}
+		if branches > 0 && len(args)+len(branchArgs) > maxArgsPerQuery {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		if branches > 0 {
+			sqlText.WriteString(" UNION ALL ")
+		}
+		sqlText.WriteString(branch)
+		args = append(args, branchArgs...)
+		branches++
+	}
+	return flush()
 }
 
 // GetAlbum 读取单个相册并补齐计数。
@@ -123,6 +482,26 @@ func (s *Store) GetAlbum(ctx context.Context, id int64) (Album, error) {
 		album.CoverHash = cover
 	}
 	return album, nil
+}
+
+type albumQueryMeta struct {
+	Type     string
+	RuleJSON *string
+}
+
+// albumQueryMeta 只读取相册分页/月份聚合需要的类型和规则，
+// 不计算数量和封面，避免列表请求先做一轮无用的完整卡片统计。
+func (s *Store) albumQueryMeta(ctx context.Context, id int64) (albumQueryMeta, error) {
+	var (
+		meta albumQueryMeta
+		rule sql.NullString
+	)
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT type, rule_json FROM albums WHERE id = ?`, id).Scan(&meta.Type, &rule); err != nil {
+		return albumQueryMeta{}, err
+	}
+	meta.RuleJSON = nullStringPtr(rule)
+	return meta, nil
 }
 
 // CreateAlbum 创建普通或智能相册；智能相册必须提供合法规则。
@@ -158,7 +537,7 @@ func (s *Store) CreateAlbum(ctx context.Context, name, typ string, description, 
 
 // UpdateAlbum 更新名称/描述/规则，nil 表示不修改。
 func (s *Store) UpdateAlbum(ctx context.Context, id int64, name, description, ruleJSON *string) (Album, error) {
-	album, err := s.GetAlbum(ctx, id)
+	meta, err := s.albumQueryMeta(ctx, id)
 	if err != nil {
 		return Album{}, err
 	}
@@ -177,7 +556,7 @@ func (s *Store) UpdateAlbum(ctx context.Context, id int64, name, description, ru
 		args = append(args, emptyToNil(*description))
 	}
 	if ruleJSON != nil {
-		if album.Type != "smart" {
+		if meta.Type != "smart" {
 			return Album{}, fmt.Errorf("普通相册不支持 rule_json")
 		}
 		if err := ValidateSmartRule(*ruleJSON); err != nil {
@@ -187,7 +566,7 @@ func (s *Store) UpdateAlbum(ctx context.Context, id int64, name, description, ru
 		args = append(args, *ruleJSON)
 	}
 	if len(sets) == 0 {
-		return album, nil
+		return s.GetAlbum(ctx, id)
 	}
 	args = append(args, id)
 	if _, err := s.db.ExecContext(ctx, `UPDATE albums SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
@@ -207,11 +586,11 @@ func (s *Store) DeleteAlbum(ctx context.Context, id int64) error {
 
 // AddAlbumItems 向普通相册加入图片，已存在的自动忽略。
 func (s *Store) AddAlbumItems(ctx context.Context, albumID int64, hashes []string) (int, error) {
-	album, err := s.GetAlbum(ctx, albumID)
+	meta, err := s.albumQueryMeta(ctx, albumID)
 	if err != nil {
 		return 0, err
 	}
-	if album.Type != "manual" {
+	if meta.Type != "manual" {
 		return 0, fmt.Errorf("智能相册成员由规则动态决定，不能手动添加")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -273,14 +652,14 @@ func (s *Store) ListAlbumItems(ctx context.Context, albumID int64, from, to stri
 
 	var total int
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT count(*) FROM album_items ai JOIN assets a ON a.hash = ai.hash
+		SELECT count(*) FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
 		WHERE `+clause, args...).Scan(&total); err != nil {
 		return AssetPage{}, fmt.Errorf("统计相册成员: %w", err)
 	}
 
 	listArgs := append(append([]any{}, args...), pageSize, (page-1)*pageSize)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+assetColumns+`
-		FROM album_items ai JOIN assets a ON a.hash = ai.hash
+		FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
 		WHERE `+clause+`
 		ORDER BY a.original_name COLLATE NOCASE ASC, a.hash ASC
 		LIMIT ? OFFSET ?`, listArgs...)
@@ -302,7 +681,7 @@ func (s *Store) ListAlbumItems(ctx context.Context, albumID int64, from, to stri
 
 // AlbumMonths 聚合相册内图片的年月及计数，用于相册详情的时间筛选。
 func (s *Store) AlbumMonths(ctx context.Context, albumID int64) ([]MonthCount, error) {
-	album, err := s.GetAlbum(ctx, albumID)
+	meta, err := s.albumQueryMeta(ctx, albumID)
 	if err != nil {
 		return nil, err
 	}
@@ -312,11 +691,11 @@ func (s *Store) AlbumMonths(ctx context.Context, albumID int64) ([]MonthCount, e
 		AND length(COALESCE(a.taken_at_override, a.taken_at)) >= 7`
 
 	var rows *sql.Rows
-	if album.Type == "smart" {
-		if album.RuleJSON == nil {
+	if meta.Type == "smart" {
+		if meta.RuleJSON == nil {
 			return []MonthCount{}, nil
 		}
-		root, err := parseSmartRule(*album.RuleJSON)
+		root, err := parseSmartRule(*meta.RuleJSON)
 		if err != nil {
 			return nil, err
 		}
@@ -335,7 +714,7 @@ func (s *Store) AlbumMonths(ctx context.Context, albumID int64) ([]MonthCount, e
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT `+monthExpr+` AS month, count(*)
-			FROM album_items ai JOIN assets a ON a.hash = ai.hash
+			FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
 			WHERE ai.album_id = ? AND a.status = 'ready' AND `+monthFilter+`
 			GROUP BY month ORDER BY month DESC`, albumID)
 		if err != nil {
@@ -376,7 +755,7 @@ func (s *Store) albumCover(ctx context.Context, album Album) (*string, error) {
 	if album.Type == "manual" {
 		var hash string
 		err := s.db.QueryRowContext(ctx, `
-			SELECT ai.hash FROM album_items ai JOIN assets a ON a.hash = ai.hash
+			SELECT ai.hash FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
 			WHERE ai.album_id = ? AND a.status = 'ready'
 			ORDER BY a.original_name COLLATE NOCASE ASC, a.hash ASC LIMIT 1`, album.ID).Scan(&hash)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -410,7 +789,7 @@ func (s *Store) albumCount(ctx context.Context, album Album) (int, error) {
 	}
 	var count int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT count(*) FROM album_items ai JOIN assets a ON a.hash = ai.hash
+		SELECT count(*) FROM album_items ai CROSS JOIN assets a ON a.hash = ai.hash
 		WHERE ai.album_id = ? AND a.status = 'ready'`, album.ID).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("统计相册: %w", err)
@@ -421,15 +800,15 @@ func (s *Store) albumCount(ctx context.Context, album Album) (int, error) {
 // AlbumPage 读取相册内容：普通相册读成员表，智能相册按规则动态查询。
 // from/to 为可选的 YYYY 或 YYYY-MM 时间筛选。
 func (s *Store) AlbumPage(ctx context.Context, albumID int64, from, to string, page, pageSize int) (AssetPage, error) {
-	album, err := s.GetAlbum(ctx, albumID)
+	meta, err := s.albumQueryMeta(ctx, albumID)
 	if err != nil {
 		return AssetPage{}, err
 	}
-	if album.Type == "smart" {
-		if album.RuleJSON == nil {
+	if meta.Type == "smart" {
+		if meta.RuleJSON == nil {
 			return AssetPage{Items: []Asset{}, Total: 0, Page: page, PageSize: pageSize}, nil
 		}
-		return s.SmartAlbumPage(ctx, *album.RuleJSON, from, to, page, pageSize)
+		return s.SmartAlbumPage(ctx, *meta.RuleJSON, from, to, page, pageSize)
 	}
 	return s.ListAlbumItems(ctx, albumID, from, to, page, pageSize)
 }

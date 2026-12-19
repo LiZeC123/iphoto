@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { albumsApi } from '@/api/albums'
 import { browseApi, type BrowseMode } from '@/api/browse'
 import { errorMessage } from '@/api/settings'
 import type { Album, Asset } from '@/api/types'
+import AlbumCardActions from '@/components/AlbumCardActions.vue'
 import AssetThumb from '@/components/AssetThumb.vue'
 import PageShell from '@/components/PageShell.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
@@ -15,8 +16,9 @@ type SlideSpeed = 'fast' | 'slow'
 type ViewerHandle = { nextSlide: () => boolean; prevSlide: () => boolean }
 
 const MODES: { value: BrowseMode; label: string }[] = [
-  { value: 'recommended', label: '推荐' },
-  { value: 'random', label: '随机' },
+  { value: 'favorites', label: '我的收藏' },
+  { value: 'recommended', label: '猜你喜欢' },
+  { value: 'random', label: '随便看看' },
   { value: 'recent', label: '最新相册' },
 ]
 
@@ -26,9 +28,11 @@ const cursor = ref('')
 const hasMore = ref(false)
 const listLoading = ref(false)
 const listError = ref('')
+const listLoadFailed = ref(false)
 const actionError = ref('')
 const notice = ref('')
 const menuAlbumId = ref<number | null>(null)
+const loadMoreSentinel = ref<HTMLElement | null>(null)
 
 const selectedIndex = ref(-1)
 const openingAlbumId = ref<number | null>(null)
@@ -44,12 +48,19 @@ const deleteBusyId = ref<number | null>(null)
 let listGeneration = 0
 let viewerGeneration = 0
 let slideTimer: ReturnType<typeof setTimeout> | undefined
+let sentinelObserver: IntersectionObserver | undefined
+let activeLoad: Promise<void> | null = null
 
 const currentAlbum = computed<Album | null>(() =>
   selectedIndex.value >= 0 ? (queue.value[selectedIndex.value] ?? null) : null,
 )
 const currentAsset = computed<Asset | null>(() => assets.value[viewerIndex.value] ?? null)
 const hasPlayableImages = computed(() => assets.value.some((asset) => !isVideoAsset(asset)))
+const isInfiniteMode = computed(() => mode.value === 'favorites' || mode.value === 'recent')
+const canRefreshBatch = computed(() => mode.value === 'recommended' || mode.value === 'random')
+const emptyText = computed(() =>
+  mode.value === 'favorites' ? '还没有收藏的相册' : '还没有相册',
+)
 
 const viewerHistory = useViewerHistoryLayer(closeViewerFromSystemBack)
 
@@ -95,23 +106,48 @@ function appendUnique(items: Album[]): void {
   queue.value.push(...items.filter((album) => !seen.has(album.id)))
 }
 
-async function loadPage(reset: boolean): Promise<void> {
-  if (listLoading.value) return
+function removeAlbumFromQueue(albumID: number): number {
+  const index = queue.value.findIndex((album) => album.id === albumID)
+  if (index < 0) return -1
+  const wasSelected = currentAlbum.value?.id === albumID
+  queue.value.splice(index, 1)
+  queue.value = [...queue.value]
+  if (wasSelected) {
+    selectedIndex.value = -1
+    assets.value = []
+  } else if (selectedIndex.value > index) {
+    selectedIndex.value--
+  }
+  return index
+}
+
+function loadPage(reset: boolean): Promise<void> {
+  if (listLoading.value && activeLoad) return activeLoad
   const generation = ++listGeneration
   listLoading.value = true
   listError.value = ''
-  try {
-    const page = await browseApi.list(mode.value, reset ? '' : cursor.value)
-    if (generation !== listGeneration) return
-    if (reset) queue.value = []
-    appendUnique(page.items)
-    cursor.value = page.next_cursor ?? ''
-    hasMore.value = Boolean(page.next_cursor)
-  } catch (err) {
-    if (generation === listGeneration) listError.value = errorMessage(err)
-  } finally {
-    if (generation === listGeneration) listLoading.value = false
-  }
+  listLoadFailed.value = false
+  const task = (async () => {
+    try {
+      const page = await browseApi.list(mode.value, reset ? '' : cursor.value)
+      if (generation !== listGeneration) return
+      if (reset) queue.value = []
+      appendUnique(page.items)
+      cursor.value = page.next_cursor ?? ''
+      hasMore.value = Boolean(page.next_cursor)
+    } catch (err) {
+      if (generation !== listGeneration) return
+      listError.value = errorMessage(err)
+      listLoadFailed.value = true
+    } finally {
+      if (generation === listGeneration) {
+        listLoading.value = false
+        activeLoad = null
+      }
+    }
+  })()
+  activeLoad = task
+  return task
 }
 
 async function switchMode(next: BrowseMode): Promise<void> {
@@ -120,6 +156,8 @@ async function switchMode(next: BrowseMode): Promise<void> {
   mode.value = next
   listGeneration++
   listLoading.value = false
+  activeLoad = null
+  listLoadFailed.value = false
   queue.value = []
   cursor.value = ''
   hasMore.value = false
@@ -195,8 +233,22 @@ async function openAlbum(
 }
 
 async function loadMore(): Promise<void> {
-  if (deleteBusyId.value !== null || listLoading.value || !hasMore.value) return
+  if (
+    deleteBusyId.value !== null ||
+    listLoading.value ||
+    !hasMore.value ||
+    listLoadFailed.value ||
+    !isInfiniteMode.value
+  ) {
+    return
+  }
   await loadPage(false)
+}
+
+function retryLoadMore(): void {
+  if (listLoading.value || !hasMore.value) return
+  listLoadFailed.value = false
+  void loadPage(false)
 }
 
 async function refreshBatch(): Promise<void> {
@@ -204,6 +256,8 @@ async function refreshBatch(): Promise<void> {
   dismissViewer()
   listGeneration++
   listLoading.value = false
+  activeLoad = null
+  listLoadFailed.value = false
   queue.value = []
   cursor.value = ''
   hasMore.value = false
@@ -220,7 +274,15 @@ async function toggleFavorite(album: Album): Promise<void> {
   actionError.value = ''
   try {
     const updated = await albumsApi.favorite(album.id, !album.favorite)
-    replaceAlbumByID(album.id, updated)
+    if (mode.value === 'favorites' && !updated.favorite) {
+      const wasSelected = currentAlbum.value?.id === album.id
+      if (wasSelected && viewerOpen.value) dismissViewer()
+      removeAlbumFromQueue(album.id)
+      if (queue.value.length === 0 && hasMore.value) await loadPage(false)
+      notice.value = '已取消收藏'
+    } else {
+      replaceAlbumByID(album.id, updated)
+    }
   } catch (err) {
     actionError.value = errorMessage(err)
   } finally {
@@ -356,6 +418,53 @@ function closeAlbumMenu(): void {
   menuAlbumId.value = null
 }
 
+function disconnectSentinelObserver(): void {
+  sentinelObserver?.disconnect()
+  sentinelObserver = undefined
+}
+
+// 相册卡片是普通文档流网格：桌面滚动 .main，手机滚动页面。
+// root 交给视口，由浏览器同时处理滚动容器裁剪和页面滚动。
+function observeSentinel(): void {
+  disconnectSentinelObserver()
+  if (
+    !isInfiniteMode.value ||
+    !hasMore.value ||
+    listLoading.value ||
+    listLoadFailed.value ||
+    deleteBusyId.value !== null
+  ) {
+    return
+  }
+  const el = loadMoreSentinel.value
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  sentinelObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadMore()
+    },
+    { rootMargin: '400px 0px' },
+  )
+  sentinelObserver.observe(el)
+}
+
+// 每次分页结束后重新观察：若新内容仍没有填满视口，哨兵会再次触发，
+// 直到出现滚动空间或没有下一页；错误态则不自动重试，等待明确按钮。
+watch(
+  [
+    loadMoreSentinel,
+    isInfiniteMode,
+    hasMore,
+    listLoading,
+    listLoadFailed,
+    deleteBusyId,
+    () => queue.value.length,
+  ],
+  () => {
+    void nextTick(observeSentinel)
+  },
+  { flush: 'post' },
+)
+
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('click', closeAlbumMenu)
@@ -366,8 +475,10 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('click', closeAlbumMenu)
   clearSlideTimer()
+  disconnectSentinelObserver()
   viewerGeneration++
   listGeneration++
+  activeLoad = null
 })
 </script>
 
@@ -389,7 +500,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <button
-        v-if="mode !== 'recent'"
+        v-if="canRefreshBatch"
         class="btn"
         type="button"
         :disabled="listLoading"
@@ -399,7 +510,17 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <p v-if="listError" class="banner error">{{ listError }}</p>
+    <div v-if="listError" class="banner error browse-list-error">
+      <span>{{ listError }}</span>
+      <button
+        v-if="isInfiniteMode && hasMore && !listLoading"
+        class="btn btn-sm"
+        type="button"
+        @click="retryLoadMore"
+      >
+        重试
+      </button>
+    </div>
     <p v-if="actionError" class="banner error">{{ actionError }}</p>
     <p v-if="notice" class="banner">{{ notice }}</p>
 
@@ -428,38 +549,15 @@ onBeforeUnmount(() => {
             </span>
           </button>
 
-          <button
-            type="button"
-            class="browse-heart"
-            :class="{ on: album.favorite }"
-            :disabled="favoriteBusyId === album.id || deleteBusyId !== null"
-            :aria-label="album.favorite ? `取消收藏 ${album.name}` : `收藏 ${album.name}`"
-            :aria-pressed="album.favorite"
-            @click.stop="toggleFavorite(album)"
-          >
-            <span aria-hidden="true">{{ album.favorite ? '♥' : '♡' }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="browse-card-menu-button"
-            :disabled="deleteBusyId !== null"
-            :aria-expanded="menuAlbumId === album.id"
-            :aria-label="`${album.name} 的操作`"
-            @click.stop="menuAlbumId = menuAlbumId === album.id ? null : album.id"
-          >
-            ⋯
-          </button>
-          <div v-if="menuAlbumId === album.id" class="browse-card-menu" role="menu" @click.stop>
-            <button
-              type="button"
-              role="menuitem"
-              :disabled="deleteBusyId !== null"
-              @click.stop="deleteAlbum(album)"
-            >
-              删除相册
-            </button>
-          </div>
+          <AlbumCardActions
+            :album="album"
+            :favorite-busy="favoriteBusyId === album.id"
+            :delete-busy="deleteBusyId === album.id"
+            :menu-open="menuAlbumId === album.id"
+            @favorite="toggleFavorite(album)"
+            @toggle-menu="menuAlbumId = menuAlbumId === album.id ? null : album.id"
+            @delete="deleteAlbum(album)"
+          />
         </article>
       </div>
 
@@ -467,14 +565,19 @@ onBeforeUnmount(() => {
         <div>加载中…</div>
       </div>
       <div v-else class="empty">
-        <div><strong>还没有相册</strong></div>
+        <div><strong>{{ emptyText }}</strong></div>
       </div>
 
-      <div v-if="hasMore" class="browse-queue-footer">
-        <button class="btn btn-sm" :disabled="listLoading" @click="loadMore">
-          {{ listLoading ? '加载中…' : '加载更多' }}
-        </button>
+      <div v-if="isInfiniteMode" class="browse-queue-footer">
+        <span v-if="listLoading" class="dim">加载中…</span>
+        <span v-else-if="!hasMore && queue.length" class="dim">已经到底了</span>
       </div>
+      <div
+        v-if="isInfiniteMode && hasMore"
+        ref="loadMoreSentinel"
+        class="browse-load-sentinel"
+        aria-hidden="true"
+      />
     </section>
 
     <PhotoViewer
@@ -668,81 +771,22 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.browse-heart,
-.browse-card-menu-button {
-  position: absolute;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(15, 17, 21, 0.72);
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 23px;
-  line-height: 1;
-  cursor: pointer;
-  backdrop-filter: blur(5px);
-}
-
-.browse-heart {
-  top: 8px;
-  left: 8px;
-}
-
-.browse-heart.on {
-  color: #ff3d5f;
-  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
-}
-
-.browse-card-menu-button {
-  top: 8px;
-  right: 8px;
-  font-size: 21px;
-}
-
-.browse-heart:disabled,
-.browse-card-menu-button:disabled {
-  cursor: progress;
-  opacity: 0.55;
-}
-
-.browse-card-menu {
-  position: absolute;
-  z-index: 4;
-  top: 50px;
-  right: 8px;
-  min-width: 112px;
-  padding: 5px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--bg-elevated);
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
-}
-
-.browse-card-menu button {
-  width: 100%;
-  min-height: 38px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--bad);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.browse-card-menu button:hover {
-  background: rgba(224, 90, 90, 0.1);
-}
-
 .browse-queue-footer {
   display: flex;
   justify-content: center;
   margin-top: 14px;
+}
+
+.browse-list-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.browse-load-sentinel {
+  width: 100%;
+  height: 1px;
 }
 
 .viewer-slideshow-controls {
@@ -792,7 +836,7 @@ onBeforeUnmount(() => {
 
   .browse-modes {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
   }
 
   .browse-mode {
@@ -806,12 +850,6 @@ onBeforeUnmount(() => {
   .browse-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
-  }
-
-  .browse-heart,
-  .browse-card-menu-button {
-    width: 40px;
-    height: 40px;
   }
 
   .viewer-control {

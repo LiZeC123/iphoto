@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { handleAlbumRouteAfterEach } from '@/state/albumList'
 import { ensureHealth } from '@/state/session'
 
 // 页面级懒加载（docs/01-requirements.md 12.2）。
@@ -30,6 +31,10 @@ const router = createRouter({
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
+})
+
+router.afterEach((to) => {
+  handleAlbumRouteAfterEach(to.name)
 })
 
 export default router

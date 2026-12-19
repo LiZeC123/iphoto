@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 )
@@ -19,8 +21,8 @@ func TestOpenMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if version != 4 {
-		t.Fatalf("user_version = %d, want 4", version)
+	if version != 6 {
+		t.Fatalf("user_version = %d, want 6", version)
 	}
 
 	var tables int
@@ -50,6 +52,61 @@ func TestOpenMigrates(t *testing.T) {
 	}
 	if journalMode != "wal" {
 		t.Fatalf("journal_mode = %q, want wal", journalMode)
+	}
+
+	var favoriteIndex int
+	if err := s.DB().QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_albums_favorite_visited'`,
+	).Scan(&favoriteIndex); err != nil {
+		t.Fatalf("读取收藏索引: %v", err)
+	}
+	if favoriteIndex != 1 {
+		t.Fatal("缺少 idx_albums_favorite_visited 索引")
+	}
+	var statsIndex int
+	if err := s.DB().QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_assets_hash_status_name'`,
+	).Scan(&statsIndex); err != nil {
+		t.Fatalf("读取相册统计索引: %v", err)
+	}
+	if statsIndex != 1 {
+		t.Fatal("缺少 idx_assets_hash_status_name 索引")
+	}
+	var compactStatsIndex int
+	if err := s.DB().QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_assets_hash_status'`,
+	).Scan(&compactStatsIndex); err != nil {
+		t.Fatalf("读取相册计数索引: %v", err)
+	}
+	if compactStatsIndex != 1 {
+		t.Fatal("缺少 idx_assets_hash_status 索引")
+	}
+}
+
+// TestOpenConfiguresCacheSizeOnEveryConnection 验证 cache_size 通过 DSN 对池中每个连接生效。
+func TestOpenConfiguresCacheSizeOnEveryConnection(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	conns := make([]*sql.Conn, 0, 4)
+	defer func() {
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	}()
+	for i := 0; i < 4; i++ {
+		conn, err := s.DB().Conn(ctx)
+		if err != nil {
+			t.Fatalf("获取连接 %d: %v", i, err)
+		}
+		conns = append(conns, conn)
+		var cacheSize int
+		if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil {
+			t.Fatalf("读取连接 %d 的 cache_size: %v", i, err)
+		}
+		if cacheSize != -51200 {
+			t.Fatalf("连接 %d 的 cache_size = %d, want -51200（每连接 50 MiB）", i, cacheSize)
+		}
 	}
 }
 
@@ -90,6 +147,8 @@ func TestMigrateFromV1ToV2(t *testing.T) {
 	// 模拟 001 时代的库：删除 002、003 引入的对象并回退版本号。
 	for _, stmt := range []string{
 		`DROP INDEX IF EXISTS idx_assets_effective_time`,
+		`DROP INDEX IF EXISTS idx_assets_hash_status`,
+		`DROP INDEX IF EXISTS idx_assets_hash_status_name`,
 		`DROP INDEX IF EXISTS idx_asset_signatures_algorithm`,
 		`DROP TABLE IF EXISTS asset_signatures`,
 		`DROP TABLE IF EXISTS phone_media`,
@@ -97,6 +156,7 @@ func TestMigrateFromV1ToV2(t *testing.T) {
 		`DROP TABLE IF EXISTS import_album_groups`,
 		`DROP INDEX IF EXISTS idx_albums_created_id`,
 		`DROP INDEX IF EXISTS idx_albums_favorite`,
+		`DROP INDEX IF EXISTS idx_albums_favorite_visited`,
 		`ALTER TABLE albums DROP COLUMN favorite`,
 		`ALTER TABLE albums DROP COLUMN visit_count`,
 		`ALTER TABLE albums DROP COLUMN last_visited_at`,
@@ -123,8 +183,8 @@ func TestMigrateFromV1ToV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 4 {
-		t.Fatalf("升级后 user_version = %d, want 4", version)
+	if version != 6 {
+		t.Fatalf("升级后 user_version = %d, want 6", version)
 	}
 	var table int
 	if err := upgraded.DB().QueryRow(
@@ -160,8 +220,11 @@ func TestMigrateFromV2ToV3(t *testing.T) {
 		`DROP TABLE IF EXISTS phone_media`,
 		`DROP TABLE IF EXISTS phone_devices`,
 		`DROP TABLE IF EXISTS import_album_groups`,
+		`DROP INDEX IF EXISTS idx_assets_hash_status`,
+		`DROP INDEX IF EXISTS idx_assets_hash_status_name`,
 		`DROP INDEX IF EXISTS idx_albums_created_id`,
 		`DROP INDEX IF EXISTS idx_albums_favorite`,
+		`DROP INDEX IF EXISTS idx_albums_favorite_visited`,
 		`ALTER TABLE albums DROP COLUMN favorite`,
 		`ALTER TABLE albums DROP COLUMN visit_count`,
 		`ALTER TABLE albums DROP COLUMN last_visited_at`,
@@ -184,7 +247,7 @@ func TestMigrateFromV2ToV3(t *testing.T) {
 	}
 	defer upgraded.Close()
 
-	if v, err := upgraded.SchemaVersion(); err != nil || v != 4 {
+	if v, err := upgraded.SchemaVersion(); err != nil || v != 6 {
 		t.Fatalf("升级后 user_version = %d, %v", v, err)
 	}
 	var tables int

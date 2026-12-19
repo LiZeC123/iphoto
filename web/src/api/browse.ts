@@ -1,10 +1,14 @@
 import { api } from './client'
 import type { Album, AlbumDeleteImpact, BrowseAlbumPage } from './types'
 
-export type BrowseMode = 'random' | 'recommended' | 'recent'
+export type BrowseMode = 'favorites' | 'recommended' | 'random' | 'recent'
+
+export function browsePageSize(mode: BrowseMode): number {
+  return mode === 'favorites' || mode === 'recent' ? 40 : 20
+}
 
 export const browseApi = {
-  list: (mode: BrowseMode, cursor = '', limit = 20) => {
+  list: (mode: BrowseMode, cursor = '', limit = browsePageSize(mode)) => {
     const search = new URLSearchParams({ mode, limit: String(limit) })
     if (cursor) search.set('cursor', cursor)
     return api.get<BrowseAlbumPage>(`/browse/albums?${search.toString()}`)

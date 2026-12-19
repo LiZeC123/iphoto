@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+
+	"iphoto/internal/store"
 )
 
 func TestBrowseListDoesNotCountVisit(t *testing.T) {
@@ -111,4 +114,83 @@ func TestBrowseDeleteHidesHiddenImagesFromImpactAndKeepsThem(t *testing.T) {
 	assertStatus(shared, "ready")
 	// 隐藏图片沿用现有保护规则静默保留在原状态。
 	assertStatus(hidden, "hidden")
+}
+
+func TestBrowseFavoriteAlbumsOrderedByOldestVisitAndPaged(t *testing.T) {
+	h, st, paths := newTestServer(t)
+	ctx := context.Background()
+	hash := strings.Repeat("f1", 32)
+	seedAsset(t, st, paths, hash, "favorite-cover.jpg", "image/jpeg", []byte("f"))
+
+	newFavorite := func(name string) store.Album {
+		t.Helper()
+		album, err := st.CreateAlbum(ctx, name, "manual", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SetAlbumFavorite(ctx, album.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		return album
+	}
+	neverA := newFavorite("从未访问 A")
+	neverB := newFavorite("从未访问 B")
+	oldest := newFavorite("最旧访问")
+	notFavorite, err := st.CreateAlbum(ctx, "未收藏", "manual", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := newFavorite("最近访问")
+	if _, err := st.AddAlbumItems(ctx, neverA.ID, []string{hash}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.VisitAlbum(ctx, oldest.ID, "2024-01-01T00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.VisitAlbum(ctx, newest.ID, "2024-01-02T00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.VisitAlbum(ctx, notFavorite.ID, "2023-01-01T00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+
+	type page struct {
+		Items      []store.Album `json:"items"`
+		Total      int           `json:"total"`
+		NextCursor string        `json:"next_cursor"`
+	}
+	getPage := func(cursor string) page {
+		t.Helper()
+		path := "/api/browse/albums?mode=favorites&limit=2"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		rec := doJSONRequest(t, h, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("favorites status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var got page
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	first := getPage("")
+	if len(first.Items) != 2 || first.Items[0].ID != neverA.ID || first.Items[1].ID != neverB.ID {
+		t.Fatalf("first favorites page = %+v, want never-visited A then B", first.Items)
+	}
+	if first.Total != 4 || first.NextCursor == "" {
+		t.Fatalf("first page total=%d cursor=%q", first.Total, first.NextCursor)
+	}
+	if first.Items[0].Count != 1 || first.Items[0].CoverHash == nil || *first.Items[0].CoverHash != hash {
+		t.Fatalf("first page should hydrate count and cover: %+v", first.Items[0])
+	}
+	second := getPage(first.NextCursor)
+	if len(second.Items) != 2 || second.Items[0].ID != oldest.ID || second.Items[1].ID != newest.ID {
+		t.Fatalf("second favorites page = %+v, want oldest then newest", second.Items)
+	}
+	if second.Total != 2 || second.NextCursor != "" {
+		t.Fatalf("second page total=%d cursor=%q", second.Total, second.NextCursor)
+	}
 }

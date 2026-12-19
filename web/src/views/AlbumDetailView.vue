@@ -9,6 +9,7 @@ import type { Album, Asset, MonthCount } from '@/api/types'
 import AssetGrid from '@/components/AssetGrid.vue'
 import PageShell from '@/components/PageShell.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
+import { patchAlbumListSnapshot, removeAlbumFromListSnapshot } from '@/state/albumList'
 import { ruleSummary } from '@/utils/smartRule'
 
 const route = useRoute()
@@ -53,6 +54,7 @@ async function load(reset = true): Promise<void> {
   error.value = ''
   try {
     album.value = await albumsApi.get(albumId.value)
+    patchAlbumListSnapshot(album.value)
     const nextPage = reset ? 1 : page.value + 1
     const data = await albumsApi.items(
       albumId.value,
@@ -203,6 +205,7 @@ async function deleteAlbum(): Promise<void> {
   if (!window.confirm(`删除相册「${album.value.name}」？图片不会被删除。`)) return
   try {
     await albumsApi.remove(albumId.value)
+    removeAlbumFromListSnapshot(albumId.value)
     void router.push('/albums')
   } catch (err) {
     error.value = errorMessage(err)
@@ -217,6 +220,7 @@ async function toggleFavorite(): Promise<void> {
   notice.value = ''
   try {
     album.value = await albumsApi.favorite(current.id, !current.favorite)
+    patchAlbumListSnapshot(album.value)
     notice.value = album.value.favorite ? '已收藏该相册' : '已取消收藏'
   } catch (err) {
     error.value = errorMessage(err)

@@ -18,6 +18,10 @@ import (
 //go:embed schema/*.sql
 var schemaFS embed.FS
 
+// sqliteCacheSizeKiB 是每个 SQLite 连接的页缓存上限。
+// cache_size 为每连接生效，DSN 中的 _pragma 保证连接池后来新建的连接也使用同一配置。
+const sqliteCacheSizeKiB = 50 * 1024
+
 // Store 包装 *sql.DB，后续仓储方法都挂在它上面。
 type Store struct {
 	db *sql.DB
@@ -135,6 +139,7 @@ func dsnFor(path string) string {
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
+	q.Add("_pragma", "cache_size(-"+strconv.Itoa(sqliteCacheSizeKiB)+")")
 	u.RawQuery = q.Encode()
 	return u.String()
 }

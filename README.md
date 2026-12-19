@@ -119,11 +119,13 @@ Windows 直接双击 `iphoto-windows-amd64.exe`。
 
 - 普通相册：手动增删成员，封面自动取首图。
 - 智能相册：按 `and` + `tag` + `time_range` 规则动态查询。
-- 相册列表支持搜索。
+- 相册列表支持搜索，卡片上可直接收藏、取消收藏或删除相册。
+- 从相册列表进入详情再返回时保留筛选、列表数据与滚动位置，不重新请求整页列表。
 
 ### 浏览与移动端
 
-- 新增「浏览」页，可按推荐、随机或相册创建时间逆序选择相册；图片浏览复用查看器但保持只读。
+- 「浏览」页提供「我的收藏」「猜你喜欢」「随便看看」「最新相册」四种模式，默认进入「猜你喜欢」。
+- 「我的收藏」只列出收藏相册，从未访问的相册优先，其后按最近访问时间从早到晚排列；「我的收藏」与「最新相册」每次加载 40 条，滚动到底自动继续加载。
 - 支持收藏相册、访问次数与最近访问时间、手机点按图片左右切换、删除相册及快/慢幻灯片播放。
 - 手机宽度下自动使用浏览优先布局：导航和编辑/筛选面板默认收起，可随时展开；桌面布局保持不变。
 
@@ -268,7 +270,7 @@ make dev-web               # http://127.0.0.1:5173（/api 代理到后端）
 | 层                | 选型                                                                                                       |
 | ----------------- | ---------------------------------------------------------------------------------------------------------- |
 | 后端              | Go 1.26+，标准库 `net/http`（Go 1.22+ 路由模式）                                                           |
-| 数据库            | SQLite（`modernc.org/sqlite`，无 CGO），WAL + 外键                                                         |
+| 数据库            | SQLite（`modernc.org/sqlite`，无 CGO），WAL + 外键，页缓存 50 MiB/连接                                      |
 | 图像              | `disintegration/imaging` + `rwcarlsen/goexif`；AVIF/HEIC 由 `gen2brain/gav1d`、`gen2brain/h265` 纯 Go 解码 |
 | 前端              | Vue 3.5 + Vite 8 + TypeScript 6                                                                            |
 | 查看器 / 虚拟滚动 | PhotoSwipe 5、vue-virtual-scroller 3                                                                       |
@@ -283,6 +285,8 @@ iphoto/
 ├── docs/01-requirements.md     # 原需求方案文档（需求基线）
 ├── docs/02-browse-and-album-import-design.md # 浏览优先/目录导入技术方案
 ├── docs/03-windows-startup-errors.md # Windows 启动错误弹窗说明
+├── docs/04-hidden.md          # 隐藏图片（vault 模式）
+├── docs/05-album-browse-performance-and-favorites.md # 相册查询优化、收藏模式与返回恢复
 ├── ENVIRONMENT.md             # 环境、权限与验证记录
 ├── Makefile                   # 构建/运行/自检/发布入口
 ├── cmd/app/main.go            # 启动：目录 → 日志 → DB → 修复 → HTTP
