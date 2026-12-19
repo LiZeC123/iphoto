@@ -109,3 +109,22 @@ func (s *Store) AllAssetRelPaths(ctx context.Context) (map[string]struct{}, erro
 	}
 	return out, rows.Err()
 }
+
+// AllAssetHashes 返回所有资产记录（不限状态）的 hash，供派生缓存清理判断保留项。
+func (s *Store) AllAssetHashes(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT hash FROM assets`)
+	if err != nil {
+		return nil, fmt.Errorf("查询资产 hash: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]struct{}, 1024)
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			return nil, err
+		}
+		out[hash] = struct{}{}
+	}
+	return out, rows.Err()
+}

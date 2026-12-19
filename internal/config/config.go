@@ -46,6 +46,19 @@ func Load() (Paths, error) {
 	if err != nil {
 		return Paths{}, err
 	}
+	return pathsForBase(base), nil
+}
+
+// LoadFromBase 以显式基准目录解析路径，供需要指定其它 iphoto 数据目录的维护工具使用。
+func LoadFromBase(base string) (Paths, error) {
+	abs, err := filepath.Abs(base)
+	if err != nil {
+		return Paths{}, fmt.Errorf("解析基准目录 %s: %w", base, err)
+	}
+	return pathsForBase(abs), nil
+}
+
+func pathsForBase(base string) Paths {
 	library := filepath.Join(base, LibraryDirName)
 	runtimeDir := filepath.Join(base, RuntimeDirName)
 	logs := filepath.Join(runtimeDir, "logs")
@@ -63,7 +76,7 @@ func Load() (Paths, error) {
 		Logs:     logs,
 		LogFile:  filepath.Join(logs, "app.log"),
 		Exports:  filepath.Join(runtimeDir, "exports"),
-	}, nil
+	}
 }
 
 // BlobPath 由数据库中的 rel_path（斜杠分隔）得到磁盘绝对路径。

@@ -36,9 +36,12 @@ const emit = defineEmits<{
   'index-change': [index: number]
   /** PhotoSwipe 的当前图片已经可以显示；每次实际切换只发一次。 */
   'slide-ready': [index: number]
+  /** PhotoSwipe 顶部工具栏/界面层的显示状态变化。 */
+  'ui-visible-change': [visible: boolean]
 }>()
 
 const currentIndex = ref(0)
+const uiVisible = ref(true)
 const panelOpen = ref(!isCompactViewport())
 const note = ref('')
 const override = ref('')
@@ -172,6 +175,7 @@ function openViewer(index = props.startIndex): void {
   })
 
   currentIndex.value = Math.min(Math.max(index, 0), props.assets.length - 1)
+  uiVisible.value = true
   const instance = new PhotoSwipe({
     dataSource,
     index: currentIndex.value,
@@ -266,7 +270,11 @@ function announceSlideReady(instance: PhotoSwipe): void {
 }
 
 function togglePhotoSwipeControls(instance: PhotoSwipe): void {
-  instance.element?.classList.toggle('pswp--ui-visible')
+  if (!instance.element) return
+  const visible = !instance.element.classList.contains('pswp--ui-visible')
+  instance.element.classList.toggle('pswp--ui-visible', visible)
+  uiVisible.value = visible
+  emit('ui-visible-change', visible)
 }
 
 // 手机浏览查看器：未放大时点击左侧 1/3 上一张、右侧 1/3 下一张，中间切换控件。
@@ -718,7 +726,7 @@ onBeforeUnmount(destroy)
       </div>
     </div>
     <!-- 只读浏览页把幻灯片控制放进查看器；不影响图库/隐藏页原有布局。 -->
-    <slot v-if="open" name="viewer-controls" />
+    <slot v-if="open" name="viewer-controls" :ui-visible="uiVisible" />
   </Teleport>
 
   <MetadataOverlay v-if="!readOnly" :open="metadataOpen" :asset="current" @close="metadataOpen = false" />

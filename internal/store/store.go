@@ -51,6 +51,23 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// OpenMaintenance 打开一个已有数据库，但不自动执行迁移。
+// 维护命令先检查 schema 版本，避免在用户不知情时改变数据库结构。
+// readOnly=true 时使用 SQLite 只读连接，写操作会直接失败。
+func OpenMaintenance(path string, readOnly bool) (*Store, error) {
+	db, err := sql.Open("sqlite", dsnForMode(path, readOnly))
+	if err != nil {
+		return nil, fmt.Errorf("打开 sqlite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("连接 sqlite: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
 // DB 暴露底层连接，供仓储层与测试使用。
 func (s *Store) DB() *sql.DB { return s.db }
 
@@ -108,6 +125,20 @@ func (s *Store) migrate() error {
 	return nil
 }
 
+// LatestSchemaVersion 返回当前二进制内置的最新 schema 版本。
+func LatestSchemaVersion() int {
+	names, err := fs.Glob(schemaFS, "schema/*.sql")
+	if err != nil || len(names) == 0 {
+		return 0
+	}
+	sort.Strings(names)
+	version, err := versionOf(names[len(names)-1])
+	if err != nil {
+		return 0
+	}
+	return version
+}
+
 // versionOf 从 001_init.sql 这类文件名解析版本号。
 func versionOf(name string) (int, error) {
 	base := filepath.Base(name)
@@ -123,6 +154,10 @@ func versionOf(name string) (int, error) {
 }
 
 func dsnFor(path string) string {
+	return dsnForMode(path, false)
+}
+
+func dsnForMode(path string, readOnly bool) string {
 	slashed := filepath.ToSlash(path)
 	// Windows C:/xxx → 补前缀 / → /C:/xxx
 	if !strings.HasPrefix(slashed, "/") {
@@ -140,6 +175,9 @@ func dsnFor(path string) string {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Add("_pragma", "cache_size(-"+strconv.Itoa(sqliteCacheSizeKiB)+")")
+	if readOnly {
+		q.Set("mode", "ro")
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
 }

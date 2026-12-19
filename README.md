@@ -127,6 +127,7 @@ Windows 直接双击 `iphoto-windows-amd64.exe`。
 - 「浏览」页提供「我的收藏」「猜你喜欢」「随便看看」「最新相册」四种模式，默认进入「猜你喜欢」。
 - 「我的收藏」只列出收藏相册，从未访问的相册优先，其后按最近访问时间从早到晚排列；「我的收藏」与「最新相册」每次加载 40 条，滚动到底自动继续加载。
 - 支持收藏相册、访问次数与最近访问时间、手机点按图片左右切换、删除相册及快/慢幻灯片播放。
+- 手机端「换一批」位于相册列表末尾，点击后回到顶部；幻灯片控制收在查看器右下角，展开后自动收起，并随查看器工具栏一起隐藏。
 - 手机宽度下自动使用浏览优先布局：导航和编辑/筛选面板默认收起，可随时展开；桌面布局保持不变。
 
 ### 相似图片检测
@@ -260,6 +261,7 @@ make dev-web               # http://127.0.0.1:5173（/api 代理到后端）
 | `make typecheck` / `make test` / `make vet` / `make fmt` | 质量检查                                                   |
 | `make verify`                                            | 一键环境自检（构建 + 启动 + 健康检查）                     |
 | `make imeta`                                             | 构建图片元数据查看工具 `bin/imeta`                         |
+| `make iphtool`                                           | 构建本地维护工具 `bin/iphtool`                             |
 | `make release`                                           | 交叉编译 macOS(arm64)、Linux(x64)、Windows(x64) 到 `dist/` |
 | `make clean` / `make clean-cache`                        | 清理产物 / 清理工具链缓存                                  |
 
@@ -287,10 +289,12 @@ iphoto/
 ├── docs/03-windows-startup-errors.md # Windows 启动错误弹窗说明
 ├── docs/04-hidden.md          # 隐藏图片（vault 模式）
 ├── docs/05-album-browse-performance-and-favorites.md # 相册查询优化、收藏模式与返回恢复
+├── docs/06-browse-ux-and-maintenance-cli.md # 浏览交互优化与本地维护 CLI
 ├── ENVIRONMENT.md             # 环境、权限与验证记录
 ├── Makefile                   # 构建/运行/自检/发布入口
 ├── cmd/app/main.go            # 启动：目录 → 日志 → DB → 修复 → HTTP
 ├── cmd/imeta/main.go          # 独立元数据查看 CLI（构建产物 bin/imeta）
+├── cmd/iphtool/main.go        # 本地维护 CLI（构建产物 bin/iphtool）
 ├── internal/
 │   ├── config/                # 端口、目录常量与路径解析
 │   ├── logging/               # slog + 按大小滚动
@@ -353,6 +357,22 @@ make imeta
 - 支持 `-max-chunk-size`、`-decompress-limit`、`-no-crc`、`-no-printable`、`-timeout`。
 - 退出码：`0` 全部成功；`1` 有文件解析失败；`2` 参数错误。
 - 查看器内按 `E` 也可以在页面中打开同样的元数据报告；当前仅 PNG/JPEG 支持，其它格式会显示明确提示。
+
+## 附：本地维护工具 iphtool
+
+`iphtool` 读取与 iphoto 相同的 `library/` / `runtime/` 目录，只用于低频维护，不提供常驻服务。
+先停止 iphoto，再构建并运行：
+
+```bash
+make iphtool
+./bin/iphtool --base-dir . clean-history     # 预览终态导入历史，输入大写 Y 确认后清理
+./bin/iphtool --base-dir . clean-derived     # 预览失去资产记录的缩略图/预览图，输入大写 Y 确认后清理
+```
+
+- 两个命令都会先列出预览；只有输入大写 `Y` 才执行，其它任意输入都会取消，不提供 `--apply` 跳过确认。
+- 全局选项写在命令名之前：`--base-dir DIR` 可指定数据基准目录，`--json` 输出最终 JSON 报告；`clean-history --older-than 30d` 只清理更早的批次。
+- `clean-history` 只清理 `done/failed/cancelled/interrupted` 批次及其明细、相册分组，跳过 `running`；资产、相册、手机同步账本不会被删除。
+- `clean-derived` 以数据库 `assets` 的 hash 为准，只删除没有任何资产记录（含隐藏、回收站等状态）对应的缩略图/预览图；未知文件与符号链接不动。
 
 ## 许可
 

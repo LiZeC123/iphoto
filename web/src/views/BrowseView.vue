@@ -42,14 +42,19 @@ const viewerIndex = ref(0)
 const viewerLoadedIndex = ref(-1)
 const viewerRef = ref<ViewerHandle | null>(null)
 const slideshow = ref<SlideSpeed | null>(null)
+const slideshowPanelOpen = ref(false)
+const slideshowPanel = ref<HTMLElement | null>(null)
+const slideshowPointerInside = ref(false)
 const favoriteBusyId = ref<number | null>(null)
 const deleteBusyId = ref<number | null>(null)
 
 let listGeneration = 0
 let viewerGeneration = 0
 let slideTimer: ReturnType<typeof setTimeout> | undefined
+let slideshowPanelTimer: ReturnType<typeof setTimeout> | undefined
 let sentinelObserver: IntersectionObserver | undefined
 let activeLoad: Promise<void> | null = null
+const SLIDESHOW_PANEL_IDLE_MS = 3000
 
 const currentAlbum = computed<Album | null>(() =>
   selectedIndex.value >= 0 ? (queue.value[selectedIndex.value] ?? null) : null,
@@ -76,10 +81,69 @@ function stopSlideshow(): void {
   clearSlideTimer()
 }
 
+function clearSlideshowPanelTimer(): void {
+  if (slideshowPanelTimer) {
+    clearTimeout(slideshowPanelTimer)
+    slideshowPanelTimer = undefined
+  }
+}
+
+function closeSlideshowPanel(): void {
+  slideshowPanelOpen.value = false
+  slideshowPointerInside.value = false
+  clearSlideshowPanelTimer()
+}
+
+function slideshowPanelHasFocus(): boolean {
+  return Boolean(slideshowPanel.value?.contains(document.activeElement))
+}
+
+// 面板自动收起；鼠标仍在面板内或焦点在选项上时保持展开。
+function scheduleSlideshowPanelCollapse(): void {
+  clearSlideshowPanelTimer()
+  if (
+    !slideshowPanelOpen.value ||
+    slideshowPointerInside.value ||
+    slideshowPanelHasFocus()
+  ) {
+    return
+  }
+  slideshowPanelTimer = setTimeout(() => {
+    slideshowPanelTimer = undefined
+    if (!slideshowPanelOpen.value) return
+    if (slideshowPointerInside.value || slideshowPanelHasFocus()) return
+    slideshowPanelOpen.value = false
+  }, SLIDESHOW_PANEL_IDLE_MS)
+}
+
+function toggleSlideshowPanel(): void {
+  slideshowPanelOpen.value = !slideshowPanelOpen.value
+  if (slideshowPanelOpen.value) scheduleSlideshowPanelCollapse()
+  else clearSlideshowPanelTimer()
+}
+
+function onSlideshowPointerEnter(event: PointerEvent): void {
+  if (event.pointerType !== 'mouse') return
+  slideshowPointerInside.value = true
+  clearSlideshowPanelTimer()
+}
+
+function onSlideshowPointerLeave(event: PointerEvent): void {
+  if (event.pointerType !== 'mouse') return
+  slideshowPointerInside.value = false
+  scheduleSlideshowPanelCollapse()
+}
+
+function onSlideshowFocusChange(): void {
+  // 让浏览器先更新 activeElement，再判断焦点是在面板内还是已经离开。
+  window.setTimeout(scheduleSlideshowPanelCollapse, 0)
+}
+
 function closeViewerFromSystemBack(): void {
   viewerGeneration++
   openingAlbumId.value = null
   stopSlideshow()
+  closeSlideshowPanel()
   viewerOpen.value = false
   viewerLoadedIndex.value = -1
 }
@@ -89,6 +153,7 @@ function dismissViewer(): void {
   viewerGeneration++
   openingAlbumId.value = null
   stopSlideshow()
+  closeSlideshowPanel()
   viewerOpen.value = false
   viewerLoadedIndex.value = -1
   viewerHistory.close()
@@ -193,6 +258,7 @@ async function openAlbum(
   const generation = ++viewerGeneration
   menuAlbumId.value = null
   clearSlideTimer()
+  closeSlideshowPanel()
   if (!keepSlideshow) stopSlideshow()
   viewerOpen.value = false
   viewerLoadedIndex.value = -1
@@ -251,8 +317,16 @@ function retryLoadMore(): void {
   void loadPage(false)
 }
 
+function scrollBrowseToTop(): void {
+  // 桌面由 .main 滚动，手机由页面滚动；两处都复位，兼容布局切换。
+  const main = document.querySelector<HTMLElement>('.main')
+  if (main) main.scrollTop = 0
+  window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+}
+
 async function refreshBatch(): Promise<void> {
   if (deleteBusyId.value !== null) return
+  scrollBrowseToTop()
   dismissViewer()
   listGeneration++
   listLoading.value = false
@@ -375,6 +449,25 @@ function setSlideshowSpeed(speed: SlideSpeed): void {
   if (viewerLoadedIndex.value === viewerIndex.value) scheduleSlide()
 }
 
+function startSlideshowFromPanel(speed: SlideSpeed): void {
+  startSlideshow(speed)
+  if (slideshow.value) closeSlideshowPanel()
+}
+
+function setSlideshowSpeedFromPanel(speed: SlideSpeed): void {
+  setSlideshowSpeed(speed)
+  closeSlideshowPanel()
+}
+
+function stopSlideshowFromPanel(): void {
+  stopSlideshow()
+  closeSlideshowPanel()
+}
+
+function onViewerUiVisibleChange(visible: boolean): void {
+  if (!visible) closeSlideshowPanel()
+}
+
 async function advanceSlideshow(): Promise<void> {
   if (!slideshow.value || !viewerOpen.value) return
   clearSlideTimer()
@@ -416,6 +509,11 @@ function onVisibilityChange(): void {
 
 function closeAlbumMenu(): void {
   menuAlbumId.value = null
+}
+
+function onDocumentClick(): void {
+  closeAlbumMenu()
+  if (slideshowPanelOpen.value) closeSlideshowPanel()
 }
 
 function disconnectSentinelObserver(): void {
@@ -467,14 +565,15 @@ watch(
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
-  document.addEventListener('click', closeAlbumMenu)
+  document.addEventListener('click', onDocumentClick)
   void loadPage(true)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  document.removeEventListener('click', closeAlbumMenu)
+  document.removeEventListener('click', onDocumentClick)
   clearSlideTimer()
+  clearSlideshowPanelTimer()
   disconnectSentinelObserver()
   viewerGeneration++
   listGeneration++
@@ -501,7 +600,7 @@ onBeforeUnmount(() => {
       </div>
       <button
         v-if="canRefreshBatch"
-        class="btn"
+        class="btn browse-refresh-top"
         type="button"
         :disabled="listLoading"
         @click="refreshBatch"
@@ -578,6 +677,15 @@ onBeforeUnmount(() => {
         class="browse-load-sentinel"
         aria-hidden="true"
       />
+      <button
+        v-if="canRefreshBatch"
+        class="btn browse-refresh-bottom"
+        type="button"
+        :disabled="listLoading"
+        @click="refreshBatch"
+      >
+        {{ listLoading ? '加载中…' : '换一批' }}
+      </button>
     </section>
 
     <PhotoViewer
@@ -590,64 +698,98 @@ onBeforeUnmount(() => {
       @close="onViewerClose"
       @index-change="onViewerIndex"
       @slide-ready="onSlideReady"
+      @ui-visible-change="onViewerUiVisibleChange"
     >
-      <template #viewer-controls>
+      <template #viewer-controls="{ uiVisible }">
         <div
-          v-if="hasPlayableImages"
+          v-if="hasPlayableImages && uiVisible"
           class="viewer-slideshow-controls"
+          :class="{ playing: slideshow !== null }"
           role="group"
           aria-label="幻灯片"
           @click.stop
           @pointerdown.stop
+          @pointerenter="onSlideshowPointerEnter"
+          @pointerleave="onSlideshowPointerLeave"
+          @focusin="onSlideshowFocusChange"
+          @focusout="onSlideshowFocusChange"
+          @keydown.esc.stop.prevent="closeSlideshowPanel"
         >
-          <template v-if="slideshow">
-            <button
-              type="button"
-              class="viewer-control"
-              :class="{ active: slideshow === 'fast' }"
-              :aria-pressed="slideshow === 'fast'"
-              aria-label="快速幻灯片，每张 1 秒"
-              @click.stop="setSlideshowSpeed('fast')"
-            >
-              快 1秒
-            </button>
-            <button
-              type="button"
-              class="viewer-control"
-              :class="{ active: slideshow === 'slow' }"
-              :aria-pressed="slideshow === 'slow'"
-              aria-label="慢速幻灯片，每张 2 秒"
-              @click.stop="setSlideshowSpeed('slow')"
-            >
-              慢 2秒
-            </button>
-            <button
-              type="button"
-              class="viewer-control viewer-control-stop"
-              aria-label="停止幻灯片"
-              @click.stop="stopSlideshow"
-            >
-              停止
-            </button>
-          </template>
-          <template v-else>
-            <button
-              type="button"
-              class="viewer-control"
-              aria-label="快速幻灯片，每张 1 秒"
-              @click.stop="startSlideshow('fast')"
-            >
-              ▶ 快 1秒
-            </button>
-            <button
-              type="button"
-              class="viewer-control"
-              aria-label="慢速幻灯片，每张 2 秒"
-              @click.stop="startSlideshow('slow')"
-            >
-              ▶ 慢 2秒
-            </button>
-          </template>
+          <button
+            type="button"
+            class="viewer-slideshow-toggle"
+            :class="{ active: slideshowPanelOpen }"
+            :aria-expanded="slideshowPanelOpen"
+            aria-haspopup="true"
+            aria-controls="viewer-slideshow-panel"
+            :aria-label="
+              slideshowPanelOpen
+                ? '收起幻灯片选项'
+                : slideshow
+                  ? '幻灯片播放中，展开控制'
+                  : '展开幻灯片控制'
+            "
+            @click.stop="toggleSlideshowPanel"
+          >
+            <span aria-hidden="true">{{ slideshow ? '●' : '▶' }}</span>
+          </button>
+          <div
+            v-if="slideshowPanelOpen"
+            id="viewer-slideshow-panel"
+            ref="slideshowPanel"
+            class="viewer-slideshow-panel"
+            role="group"
+            aria-label="幻灯片选项"
+          >
+            <template v-if="slideshow">
+              <button
+                type="button"
+                class="viewer-slideshow-option"
+                :class="{ active: slideshow === 'fast' }"
+                :aria-pressed="slideshow === 'fast'"
+                aria-label="快速幻灯片，每张 1 秒"
+                @click.stop="setSlideshowSpeedFromPanel('fast')"
+              >
+                快 1秒
+              </button>
+              <button
+                type="button"
+                class="viewer-slideshow-option"
+                :class="{ active: slideshow === 'slow' }"
+                :aria-pressed="slideshow === 'slow'"
+                aria-label="慢速幻灯片，每张 2 秒"
+                @click.stop="setSlideshowSpeedFromPanel('slow')"
+              >
+                慢 2秒
+              </button>
+              <button
+                type="button"
+                class="viewer-slideshow-option viewer-slideshow-stop"
+                aria-label="停止幻灯片"
+                @click.stop="stopSlideshowFromPanel"
+              >
+                停止
+              </button>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                class="viewer-slideshow-option"
+                aria-label="快速幻灯片，每张 1 秒"
+                @click.stop="startSlideshowFromPanel('fast')"
+              >
+                快 1秒
+              </button>
+              <button
+                type="button"
+                class="viewer-slideshow-option"
+                aria-label="慢速幻灯片，每张 2 秒"
+                @click.stop="startSlideshowFromPanel('slow')"
+              >
+                慢 2秒
+              </button>
+            </template>
+          </div>
         </div>
       </template>
     </PhotoViewer>
@@ -789,42 +931,88 @@ onBeforeUnmount(() => {
   height: 1px;
 }
 
+.browse-refresh-bottom {
+  display: none;
+}
+
 .viewer-slideshow-controls {
   position: fixed;
-  bottom: calc(18px + env(safe-area-inset-bottom));
-  left: 50%;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 100005;
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 999px;
-  background: rgba(20, 22, 26, 0.88);
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.viewer-slideshow-toggle {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+  background: rgba(20, 22, 26, 0.66);
+  color: rgba(255, 255, 255, 0.9);
+  font: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  transform: translateX(-50%);
   backdrop-filter: blur(10px);
 }
 
-.viewer-control {
-  min-height: 40px;
-  padding: 0 14px;
+.viewer-slideshow-toggle.active,
+.viewer-slideshow-toggle:hover {
+  border-color: rgba(255, 255, 255, 0.38);
+  background: rgba(20, 22, 26, 0.9);
+}
+
+.viewer-slideshow-controls.playing .viewer-slideshow-toggle {
+  border-color: rgba(76, 141, 255, 0.75);
+  color: #fff;
+}
+
+.viewer-slideshow-panel {
+  display: flex;
+  min-width: 128px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(20, 22, 26, 0.94);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+}
+
+.viewer-slideshow-option {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   background: transparent;
   color: rgba(255, 255, 255, 0.82);
   font: inherit;
   font-size: 13px;
+  text-align: left;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.viewer-control.active {
+.viewer-slideshow-option:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.viewer-slideshow-option.active {
   background: rgba(76, 141, 255, 0.28);
   color: #fff;
 }
 
-.viewer-control-stop {
+.viewer-slideshow-stop {
   color: #ff9b9b;
 }
 
@@ -843,8 +1031,16 @@ onBeforeUnmount(() => {
     padding: 0 8px;
   }
 
-  .browse-top > .btn {
-    align-self: flex-end;
+  .browse-refresh-top {
+    display: none;
+  }
+
+  .browse-refresh-bottom {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin-top: 16px;
+    margin-bottom: env(safe-area-inset-bottom);
   }
 
   .browse-grid {
@@ -852,9 +1048,5 @@ onBeforeUnmount(() => {
     gap: 10px;
   }
 
-  .viewer-control {
-    min-height: 44px;
-    padding: 0 13px;
-  }
 }
 </style>

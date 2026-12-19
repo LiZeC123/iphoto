@@ -110,6 +110,33 @@ func TestOpenConfiguresCacheSizeOnEveryConnection(t *testing.T) {
 	}
 }
 
+func TestOpenMaintenanceIsReadOnlyAndReportsLatestSchema(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "library.sqlite")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	readOnly, err := OpenMaintenance(dbPath, true)
+	if err != nil {
+		t.Fatalf("OpenMaintenance: %v", err)
+	}
+	defer readOnly.Close()
+	version, err := readOnly.SchemaVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != LatestSchemaVersion() {
+		t.Fatalf("schema version = %d, latest = %d", version, LatestSchemaVersion())
+	}
+	if _, err := readOnly.DB().Exec(`DELETE FROM app_settings`); err == nil {
+		t.Fatal("read-only maintenance connection should reject writes")
+	}
+}
+
 // TestOpenIsIdempotent 验证对已存在的库重复 Open 不会重复执行迁移。
 func TestOpenIsIdempotent(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "library.sqlite")

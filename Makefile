@@ -16,7 +16,7 @@ LDFLAGS_WIN   := $(LDFLAGS) -H=windowsgui
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env deps web-install web-build typecheck build run dev-backend dev-web test vet fmt verify release imeta clean clean-cache
+.PHONY: help env deps web-install web-build typecheck build run dev-backend dev-web test vet fmt verify release imeta iphtool clean clean-cache
 
 help: ## 列出可用目标
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -65,6 +65,9 @@ verify: ## 一键验证开发环境（构建 + 启动 + 健康检查）
 
 imeta: ## 构建图片元数据查看工具到 bin/imeta
 	$(ENV) && go build -trimpath -o bin/imeta ./cmd/imeta
+
+iphtool: ## 构建本地维护工具到 bin/iphtool
+	$(ENV) && go build -trimpath -o bin/iphtool ./cmd/iphtool
 
 release: web-build ## 交叉编译三平台单二进制到 dist/（VERSION 可指定）
 	$(ENV) && mkdir -p dist
