@@ -4,6 +4,9 @@ export interface AlbumListSnapshot {
   q: string
   type: string
   albums: Album[]
+  total: number
+  nextCursor: string
+  hasMore: boolean
   mainScrollTop: number
   windowScrollY: number
 }
@@ -65,4 +68,5 @@ export function removeAlbumFromListSnapshot(albumID: number): void {
   if (!snapshot) return
   const index = snapshot.albums.findIndex((album) => album.id === albumID)
   if (index >= 0) snapshot.albums.splice(index, 1)
+  if (index >= 0) snapshot.total = Math.max(0, snapshot.total - 1)
 }

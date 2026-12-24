@@ -119,21 +119,21 @@ func (h *handler) browseAlbums(w http.ResponseWriter, r *http.Request) {
 		}
 		h.ok(w, browseAlbumPage{Items: picked, Total: len(picked)})
 	case "recent":
-		var cursor *browseCursor
+		var cursor *favoriteBrowseCursor
 		if raw := q.Get("cursor"); raw != "" {
-			decoded, err := decodeBrowseCursor(raw)
+			decoded, err := decodeFavoriteBrowseCursor(raw)
 			if err != nil {
 				h.fail(w, http.StatusBadRequest, "cursor 非法")
 				return
 			}
 			cursor = &decoded
 		}
-		var after *store.RecentAlbumCursor
+		var after *store.FavoriteAlbumCursor
 		if cursor != nil {
-			after = &store.RecentAlbumCursor{CreatedAt: cursor.CreatedAt, ID: cursor.ID}
+			after = &store.FavoriteAlbumCursor{LastVisitedAt: cursor.LastVisitedAt, ID: cursor.ID}
 		}
 		// 多取一条仅用于判断是否还有下一页；只统计并组装当前返回的一页。
-		rows, total, err := h.opts.Store.ListRecentAlbumHeaders(r.Context(), after, limit+1)
+		rows, total, err := h.opts.Store.ListLeastVisitedAlbumHeaders(r.Context(), after, limit+1)
 		if err != nil {
 			h.fail(w, http.StatusInternalServerError, err.Error())
 			return
@@ -141,7 +141,7 @@ func (h *handler) browseAlbums(w http.ResponseWriter, r *http.Request) {
 		page := browseAlbumPage{Total: total}
 		if len(rows) > limit {
 			page.Items = rows[:limit]
-			page.NextCursor = encodeBrowseCursor(page.Items[len(page.Items)-1])
+			page.NextCursor = encodeFavoriteBrowseCursor(page.Items[len(page.Items)-1])
 		} else {
 			page.Items = rows
 		}

@@ -13,7 +13,40 @@ import (
 
 func (h *handler) listAlbums(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	albums, err := h.opts.Store.ListAlbums(r.Context(), q.Get("q"), q.Get("type"))
+	limitRaw := q.Get("limit")
+	cursorRaw := q.Get("cursor")
+	// 不带分页参数时保留旧的整表返回行为，避免影响仍未分页的调用方。
+	if limitRaw == "" && cursorRaw == "" {
+		albums, err := h.opts.Store.ListAlbums(r.Context(), q.Get("q"), q.Get("type"))
+		if err != nil {
+			if errors.Is(err, store.ErrAlbumType) {
+				h.fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			h.fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		h.ok(w, map[string]any{"items": albums, "total": len(albums)})
+		return
+	}
+
+	limit, err := intParam(limitRaw, 40, 1, 100)
+	if err != nil {
+		h.fail(w, http.StatusBadRequest, "limit 需为 1–100")
+		return
+	}
+	var after *store.AlbumListCursor
+	if cursorRaw != "" {
+		cursor, err := decodeBrowseCursor(cursorRaw)
+		if err != nil {
+			h.fail(w, http.StatusBadRequest, "cursor 非法")
+			return
+		}
+		after = &store.AlbumListCursor{CreatedAt: cursor.CreatedAt, ID: cursor.ID}
+	}
+
+	albums, total, hasMore, err := h.opts.Store.ListAlbumsPage(
+		r.Context(), q.Get("q"), q.Get("type"), after, limit)
 	if err != nil {
 		if errors.Is(err, store.ErrAlbumType) {
 			h.fail(w, http.StatusBadRequest, err.Error())
@@ -22,7 +55,12 @@ func (h *handler) listAlbums(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	h.ok(w, map[string]any{"items": albums, "total": len(albums)})
+	page := browseAlbumPage{Total: total}
+	page.Items = albums
+	if hasMore {
+		page.NextCursor = encodeBrowseCursor(page.Items[len(page.Items)-1])
+	}
+	h.ok(w, page)
 }
 
 func (h *handler) createAlbum(w http.ResponseWriter, r *http.Request) {

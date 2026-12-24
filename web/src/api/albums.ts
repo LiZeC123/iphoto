@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { Album, AssetPage, MonthCount } from './types'
+import type { Album, AlbumListPage, AssetPage, MonthCount } from './types'
 
 export interface AlbumInput {
   name: string
@@ -15,6 +15,13 @@ export const albumsApi = {
     if (type) search.set('type', type)
     const qs = search.toString()
     return api.get<{ items: Album[]; total: number }>(`/albums${qs ? `?${qs}` : ''}`)
+  },
+  page: (q = '', type = '', cursor = '', limit = 40) => {
+    const search = new URLSearchParams({ limit: String(limit) })
+    if (q.trim()) search.set('q', q.trim())
+    if (type) search.set('type', type)
+    if (cursor) search.set('cursor', cursor)
+    return api.get<AlbumListPage>(`/albums?${search.toString()}`)
   },
   create: (input: AlbumInput) => api.post<Album>('/albums', input),
   get: (id: number) => api.get<Album>(`/albums/${id}`),

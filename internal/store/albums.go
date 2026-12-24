@@ -140,6 +140,61 @@ func (s *Store) ListAlbums(ctx context.Context, q, typ string) ([]Album, error) 
 	return albums, nil
 }
 
+// AlbumListCursor 是“全部相册”按创建时间倒序分页的单向游标。
+type AlbumListCursor struct {
+	CreatedAt string
+	ID        int64
+}
+
+// ListAlbumsPage 在名称/描述搜索和类型过滤之后，按 (created_at, id) 倒序取一页。
+// total 是过滤条件下的全部相册数，不随后续游标递减；hasMore 表示游标之后
+// 是否还有下一页。查询多取一条只用于判断 hasMore，统计与封面只会为实际
+// 返回的至多 limit 个相册计算。
+func (s *Store) ListAlbumsPage(
+	ctx context.Context, q, typ string, after *AlbumListCursor, limit int,
+) ([]Album, int, bool, error) {
+	where, baseArgs, err := albumWhere(q, typ)
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("开始相册分页查询: %w", err)
+	}
+	defer tx.Rollback()
+
+	var total int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM albums a WHERE `+strings.Join(where, " AND "), baseArgs...).Scan(&total); err != nil {
+		return nil, 0, false, fmt.Errorf("统计相册列表: %w", err)
+	}
+
+	pageWhere := append([]string(nil), where...)
+	pageArgs := append([]any(nil), baseArgs...)
+	if after != nil {
+		pageWhere = append(pageWhere,
+			`(a.created_at < ? OR (a.created_at = ? AND a.id < ?))`)
+		pageArgs = append(pageArgs, after.CreatedAt, after.CreatedAt, after.ID)
+	}
+	albums, err := queryAlbumHeaders(ctx, tx, pageWhere, pageArgs,
+		"a.created_at DESC, a.id DESC", limit+1)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	hasMore := len(albums) > limit
+	if hasMore {
+		albums = albums[:limit]
+	}
+	if err := fillAlbumStats(ctx, tx, albums); err != nil {
+		return nil, 0, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, false, fmt.Errorf("提交相册分页查询: %w", err)
+	}
+	return albums, total, hasMore, nil
+}
+
 // FillAlbumStats 为一批已读取的相册补齐 Count 和缺失的自动封面。
 // 普通相册使用与相册数无关的批量查询；智能相册仍需按规则计算，但会合并到少量批量 SQL。
 func (s *Store) FillAlbumStats(ctx context.Context, albums []Album) error {
@@ -157,48 +212,44 @@ func (s *Store) FillAlbumStats(ctx context.Context, albums []Album) error {
 	return tx.Commit()
 }
 
-// RecentAlbumCursor 是“最新相册”的单向游标。
-type RecentAlbumCursor struct {
-	CreatedAt string
-	ID        int64
-}
-
-// FavoriteAlbumCursor 是“我的收藏”的单向游标。
-// LastVisitedAt 为 nil 表示当前页最后一项从未被访问。
+// FavoriteAlbumCursor 是按最后访问时间排序的单向游标，“我的收藏”和
+// “最新相册”共用这一排序。LastVisitedAt 为 nil 表示该项从未访问。
 type FavoriteAlbumCursor struct {
 	LastVisitedAt *string
 	ID            int64
 }
 
-// ListRecentAlbumHeaders 使用 (created_at, id) 游标只读取一页最新相册，
-// 同时返回游标之后剩余（含本页）的相册总数；不计算数量和封面。
-func (s *Store) ListRecentAlbumHeaders(ctx context.Context, after *RecentAlbumCursor, limit int) ([]Album, int, error) {
-	where := []string{"1 = 1"}
-	var args []any
-	if after != nil {
-		where = append(where, `(a.created_at < ? OR (a.created_at = ? AND a.id < ?))`)
-		args = append(args, after.CreatedAt, after.CreatedAt, after.ID)
+// lastVisitedAscending 生成按上次访问时间从早到晚的游标条件：从未访问
+// （NULL）最前，相同时刻按 id 升序。排序与条件必须使用相同口径。
+func lastVisitedAscending(after *FavoriteAlbumCursor) (string, []any) {
+	if after == nil {
+		return "1 = 1", nil
 	}
-	return s.listAlbumHeadersPage(ctx, where, args, "a.created_at DESC, a.id DESC", limit)
+	if after.LastVisitedAt == nil {
+		return `((a.last_visited_at IS NULL AND a.id > ?) OR a.last_visited_at IS NOT NULL)`,
+			[]any{after.ID}
+	}
+	return `(a.last_visited_at IS NOT NULL AND (a.last_visited_at > ? OR (a.last_visited_at = ? AND a.id > ?)))`,
+		[]any{*after.LastVisitedAt, *after.LastVisitedAt, after.ID}
 }
 
-// ListFavoriteAlbumHeaders 只返回已收藏相册，按最近访问时间从早到晚排序：
-// 从未访问（last_visited_at IS NULL）最前，相同时刻按 id 升序。
-// 同时返回游标之后剩余（含本页）的收藏相册总数；不计算数量和封面。
+// ListFavoriteAlbumHeaders 只返回已收藏相册，按最后访问时间从早到晚排序；
+// 从未访问的最前。返回值中 total 是游标之后剩余（含本页）的收藏相册数，
+// 不计算数量和封面。
 func (s *Store) ListFavoriteAlbumHeaders(ctx context.Context, after *FavoriteAlbumCursor, limit int) ([]Album, int, error) {
-	where := []string{"a.favorite = 1"}
-	var args []any
-	if after != nil {
-		if after.LastVisitedAt == nil {
-			where = append(where, `((a.last_visited_at IS NULL AND a.id > ?) OR a.last_visited_at IS NOT NULL)`)
-			args = append(args, after.ID)
-		} else {
-			where = append(where,
-				`(a.last_visited_at IS NOT NULL AND (a.last_visited_at > ? OR (a.last_visited_at = ? AND a.id > ?)))`)
-			args = append(args, *after.LastVisitedAt, *after.LastVisitedAt, after.ID)
-		}
-	}
-	return s.listAlbumHeadersPage(ctx, where, args, "a.last_visited_at ASC, a.id ASC", limit)
+	cursorWhere, cursorArgs := lastVisitedAscending(after)
+	where := []string{"a.favorite = 1", cursorWhere}
+	return s.listAlbumHeadersPage(ctx, where, cursorArgs, "a.last_visited_at ASC, a.id ASC", limit)
+}
+
+// ListLeastVisitedAlbumHeaders 返回“最新相册”模式的一页：按最后访问时间从
+// 早到晚排序，最久没有访问过的在最前，从未访问的视为比任何已访问时间更早
+// （SQLite ASC 将 NULL 放在最前），相同时刻按 id 升序。total 是游标之后剩余
+// （含本页）的相册数；不计算数量和封面。
+func (s *Store) ListLeastVisitedAlbumHeaders(ctx context.Context, after *FavoriteAlbumCursor, limit int) ([]Album, int, error) {
+	cursorWhere, cursorArgs := lastVisitedAscending(after)
+	return s.listAlbumHeadersPage(ctx, []string{cursorWhere}, cursorArgs,
+		"a.last_visited_at ASC, a.id ASC", limit)
 }
 
 func (s *Store) listAlbumHeadersPage(

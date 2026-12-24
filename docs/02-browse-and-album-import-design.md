@@ -3,6 +3,8 @@
 > 状态：已实现，等待真实手机人工验收。需求基线见 [01-requirements.md](01-requirements.md)。
 > 后续的相册查询优化、浏览模式文案调整、「我的收藏」、相册主页操作和列表返回恢复见
 > [05-album-browse-performance-and-favorites.md](05-album-browse-performance-and-favorites.md)。
+> 2026-12-25 再次更新：「最新相册」改为最久未访问优先，见
+> [07-album-pagination-and-incremental-backup.md](07-album-pagination-and-incremental-backup.md) 第 2.4 节。
 
 ## 1. 目标与已确认口径
 

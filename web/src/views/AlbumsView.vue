@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { albumsApi } from '@/api/albums'
@@ -22,7 +22,14 @@ const router = useRouter()
 const albums = ref<Album[]>([])
 const q = ref('')
 const type = ref('')
+const total = ref(0)
+const nextCursor = ref('')
+const hasMore = ref(false)
 const loading = ref(false)
+const loadingMore = ref(false)
+const loadMoreFailed = ref(false)
+const loadMoreError = ref('')
+const loadMoreSentinel = ref<HTMLElement | null>(null)
 const creating = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -32,6 +39,10 @@ const menuAlbumId = ref<number | null>(null)
 const favoriteBusyId = ref<number | null>(null)
 const deleteBusyId = ref<number | null>(null)
 let viewActive = true
+let loadGeneration = 0
+let sentinelObserver: IntersectionObserver | undefined
+
+const PAGE_SIZE = 40
 
 const form = ref({
   name: '',
@@ -43,15 +54,94 @@ const form = ref({
 })
 
 async function load(): Promise<void> {
-  loading.value = true
-  error.value = ''
-  try {
-    albums.value = (await albumsApi.list(q.value, type.value)).items
-  } catch (err) {
-    error.value = errorMessage(err)
-  } finally {
-    loading.value = false
+  await loadPage(true)
+}
+
+async function loadPage(reset: boolean): Promise<void> {
+  if (
+    !reset &&
+    (loading.value || loadingMore.value || !hasMore.value || loadMoreFailed.value)
+  ) {
+    return
   }
+  const generation = ++loadGeneration
+  if (reset) {
+    loading.value = true
+    loadingMore.value = false
+    loadMoreFailed.value = false
+    loadMoreError.value = ''
+    error.value = ''
+    nextCursor.value = ''
+    hasMore.value = false
+  } else {
+    loadingMore.value = true
+  }
+  try {
+    const page = await albumsApi.page(
+      q.value,
+      type.value,
+      reset ? '' : nextCursor.value,
+      PAGE_SIZE,
+    )
+    if (generation !== loadGeneration) return
+    if (reset) albums.value = []
+    const known = new Set(albums.value.map((album) => album.id))
+    albums.value = [...albums.value, ...page.items.filter((album) => !known.has(album.id))]
+    total.value = page.total
+    nextCursor.value = page.next_cursor ?? ''
+    hasMore.value = Boolean(nextCursor.value)
+    loadMoreFailed.value = false
+  } catch (err) {
+    if (generation !== loadGeneration) return
+    if (reset) error.value = errorMessage(err)
+    else {
+      loadMoreFailed.value = true
+      loadMoreError.value = errorMessage(err)
+    }
+  } finally {
+    if (generation === loadGeneration) {
+      loading.value = false
+      loadingMore.value = false
+    }
+  }
+}
+
+function loadMore(): void {
+  if (loading.value || loadingMore.value || !hasMore.value || loadMoreFailed.value) return
+  void loadPage(false)
+}
+
+function retryLoadMore(): void {
+  if (loading.value || loadingMore.value || !hasMore.value) return
+  loadMoreFailed.value = false
+  void loadPage(false)
+}
+
+function disconnectSentinelObserver(): void {
+  sentinelObserver?.disconnect()
+  sentinelObserver = undefined
+}
+
+function observeSentinel(): void {
+  disconnectSentinelObserver()
+  const el = loadMoreSentinel.value
+  if (
+    !el ||
+    !hasMore.value ||
+    loading.value ||
+    loadingMore.value ||
+    loadMoreFailed.value ||
+    typeof IntersectionObserver === 'undefined'
+  ) {
+    return
+  }
+  sentinelObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMore()
+    },
+    { rootMargin: '400px 0px' },
+  )
+  sentinelObserver.observe(el)
 }
 
 async function create(): Promise<void> {
@@ -95,6 +185,9 @@ function open(album: Album): void {
     q: q.value,
     type: type.value,
     albums: albums.value,
+    total: total.value,
+    nextCursor: nextCursor.value,
+    hasMore: hasMore.value,
     mainScrollTop: main?.scrollTop ?? 0,
     windowScrollY: window.scrollY,
   })
@@ -135,7 +228,9 @@ async function deleteAlbum(album: Album): Promise<void> {
     if (!window.confirm(`删除相册「${album.name}」？图片不会被删除。`)) return
     await albumsApi.remove(album.id)
     albums.value = albums.value.filter((item) => item.id !== album.id)
+    total.value = Math.max(0, total.value - 1)
     notice.value = '已删除相册'
+    if (hasMore.value) void loadPage(false)
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -179,6 +274,9 @@ async function initialize(): Promise<void> {
   q.value = snapshot.q
   type.value = snapshot.type
   albums.value = snapshot.albums
+  total.value = snapshot.total
+  nextCursor.value = snapshot.nextCursor
+  hasMore.value = snapshot.hasMore
   loading.value = false
   error.value = ''
   notice.value = ''
@@ -194,13 +292,20 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   viewActive = false
+  disconnectSentinelObserver()
   document.removeEventListener('click', closeAlbumMenu)
   document.removeEventListener('keydown', onKeydown)
 })
+
+watch(
+  [loadMoreSentinel, hasMore, loading, loadingMore, loadMoreFailed],
+  observeSentinel,
+  { flush: 'post' },
+)
 </script>
 
 <template>
-  <PageShell title="相册" :subtitle="`共 ${albums.length} 个相册`">
+  <PageShell title="相册" :subtitle="`共 ${total} 个相册`">
     <div class="mobile-panel-toggle">
       <button class="btn" type="button" :aria-expanded="createOpen" @click="createOpen = !createOpen">
         {{ createOpen ? '收起新建相册' : '新建相册' }}
@@ -304,10 +409,28 @@ onBeforeUnmount(() => {
       </article>
     </div>
 
-    <div v-else-if="!loading" class="empty">
+    <div v-else-if="loading" class="empty">
+      <div>加载中…</div>
+    </div>
+    <div v-else class="empty">
       <strong>还没有相册</strong>
       <p>在上面创建一个普通相册或智能相册。</p>
     </div>
+
+    <div v-if="albums.length" class="album-page-footer">
+      <span v-if="loadingMore" class="dim">正在加载更多…</span>
+      <span v-else-if="!hasMore" class="dim">已经到底了</span>
+    </div>
+    <p v-if="loadMoreFailed" class="banner error album-more-error">
+      {{ loadMoreError }}
+      <button class="btn" type="button" @click="retryLoadMore">重试</button>
+    </p>
+    <div
+      v-if="hasMore"
+      ref="loadMoreSentinel"
+      class="album-load-sentinel"
+      aria-hidden="true"
+    />
   </PageShell>
 </template>
 
@@ -434,6 +557,24 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.album-page-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.album-more-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.album-load-sentinel {
+  width: 100%;
+  height: 1px;
 }
 
 :deep(.thumb-img),

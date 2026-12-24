@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"embed"
 	"fmt"
@@ -73,6 +74,21 @@ func (s *Store) DB() *sql.DB { return s.db }
 
 // Close 关闭数据库连接。
 func (s *Store) Close() error { return s.db.Close() }
+
+// CheckpointWAL 把 WAL 中的已提交内容合入主数据库文件，并截断 WAL。
+// 备份在服务停止后直接复制 library.sqlite 前调用它，避免漏掉尚未 checkpoint
+// 的事务；这不是数据库导出，主文件仍是普通的 SQLite 数据库。
+func (s *Store) CheckpointWAL(ctx context.Context) error {
+	var busy, logFrames, checkpointed int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).
+		Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("检查点 WAL: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("检查点 WAL 未完成：数据库仍有其他连接在使用")
+	}
+	return nil
+}
 
 // SchemaVersion 返回当前 PRAGMA user_version。
 func (s *Store) SchemaVersion() (int, error) {

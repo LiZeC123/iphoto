@@ -2,6 +2,9 @@
 
 > 状态：已实现，等待在真实浏览器中手工验收 UI。前序方案见
 > [02-browse-and-album-import-design.md](02-browse-and-album-import-design.md)。
+>
+> 2026-12-25 更新：「最新相册」后续改为按最久未访问排序，不再以导入时间排序；
+> 新口径见 [07-album-pagination-and-incremental-backup.md](07-album-pagination-and-incremental-backup.md) 第 2.4 节。
 
 ## 1. 已确认口径
 

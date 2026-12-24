@@ -194,3 +194,58 @@ func TestBrowseFavoriteAlbumsOrderedByOldestVisitAndPaged(t *testing.T) {
 		t.Fatalf("second page total=%d cursor=%q", second.Total, second.NextCursor)
 	}
 }
+
+func TestBrowseRecentAlbumsOrderedByLeastRecentVisit(t *testing.T) {
+	h, st, _ := newTestServer(t)
+	ctx := context.Background()
+	newAlbum := func(name string) store.Album {
+		t.Helper()
+		album, err := st.CreateAlbum(ctx, name, "manual", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return album
+	}
+	neverA := newAlbum("从未 A")
+	neverB := newAlbum("从未 B")
+	oldest := newAlbum("最久未访问")
+	newest := newAlbum("最近访问")
+	if _, err := st.VisitAlbum(ctx, oldest.ID, "2024-01-01T00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.VisitAlbum(ctx, newest.ID, "2024-01-02T00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+
+	getPage := func(cursor string) browseAlbumPage {
+		t.Helper()
+		path := "/api/browse/albums?mode=recent&limit=2"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		rec := doJSONRequest(t, h, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("recent status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var page browseAlbumPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+
+	first := getPage("")
+	if len(first.Items) != 2 || first.Items[0].ID != neverA.ID || first.Items[1].ID != neverB.ID {
+		t.Fatalf("first recent page = %+v, want never-visited A then B", first.Items)
+	}
+	if first.Total != 4 || first.NextCursor == "" {
+		t.Fatalf("first recent page total=%d cursor=%q", first.Total, first.NextCursor)
+	}
+	second := getPage(first.NextCursor)
+	if len(second.Items) != 2 || second.Items[0].ID != oldest.ID || second.Items[1].ID != newest.ID {
+		t.Fatalf("second recent page = %+v, want oldest visit then newest", second.Items)
+	}
+	if second.Total != 2 || second.NextCursor != "" {
+		t.Fatalf("second recent page total=%d cursor=%q", second.Total, second.NextCursor)
+	}
+}

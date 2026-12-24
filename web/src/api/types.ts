@@ -139,6 +139,12 @@ export interface Album {
   last_visited_at: string | null
 }
 
+export interface AlbumListPage {
+  items: Album[]
+  total: number
+  next_cursor?: string
+}
+
 export interface AlbumDeleteImpact {
   will_trash: number
   shared: number

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"iphoto/internal/backup"
 	"iphoto/internal/config"
 	"iphoto/internal/maintenance"
 	"iphoto/internal/store"
@@ -69,6 +70,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "命令:")
 		fmt.Fprintln(stderr, "  clean-history   清理终态导入历史（先预览，再确认）")
 		fmt.Fprintln(stderr, "  clean-derived   清理没有资产记录的缩略图/预览图（先预览，再确认）")
+		fmt.Fprintln(stderr, "  backup          将 library 增量复制到另一位置（先停止 iphoto）")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "全局选项:")
 		global.PrintDefaults()
@@ -100,11 +102,81 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCleanHistory(ctx, paths, opt, commandArgs, stdin, stdout, stderr)
 	case "clean-derived":
 		return runCleanDerived(ctx, paths, opt, commandArgs, stdin, stdout, stderr)
+	case "backup":
+		return runBackup(ctx, paths, opt, commandArgs, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "未知命令: %s\n\n", command)
 		global.Usage()
 		return exitUsage
 	}
+}
+
+func runBackup(
+	ctx context.Context, paths config.Paths, opt globalOptions, args []string,
+	stdout, stderr io.Writer,
+) int {
+	command := flag.NewFlagSet("iphtool backup", flag.ContinueOnError)
+	command.SetOutput(stderr)
+	target := command.String("target", "", "目标机器上的 library 目录")
+	command.Usage = func() {
+		fmt.Fprintln(stderr, "用法: iphtool [全局选项] backup --target DIR")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "将本地 library/ 增量复制到 DIR（DIR 本身是目标 library 目录）。")
+		fmt.Fprintln(stderr, "DIR 中应有或将被写入 library.sqlite 与 blobs/；不会备份 runtime/。")
+		fmt.Fprintln(stderr, "必须先停止 iphoto。目标只会被备份程序写入，已写入文件之后不再变化。")
+		fmt.Fprintln(stderr)
+		command.PrintDefaults()
+	}
+	if err := command.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	if command.NArg() != 0 {
+		command.Usage()
+		return exitUsage
+	}
+	if strings.TrimSpace(*target) == "" {
+		fmt.Fprintln(stderr, "必须用 --target 指定目标 library 目录。")
+		command.Usage()
+		return exitUsage
+	}
+	if serviceRunning(ctx) {
+		fmt.Fprintln(stderr, "iphoto 服务仍在运行，请先关闭服务再执行备份。")
+		return exitUsage
+	}
+
+	report, err := backup.Sync(ctx, paths, *target)
+	for _, warning := range report.Warnings {
+		if warning.Path != "" {
+			fmt.Fprintf(stderr, "警告: %s: %s\n", warning.Path, warning.Message)
+		} else {
+			fmt.Fprintln(stderr, "警告:", warning.Message)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "备份失败:", err)
+		return exitFailure
+	}
+	if opt.asJSON {
+		if err := writeJSON(stdout, report); err != nil {
+			fmt.Fprintln(stderr, "输出失败:", err)
+			return exitFailure
+		}
+		return exitOK
+	}
+	fmt.Fprintf(stdout,
+		"备份完成：共 %d 条资产记录，复制 %d 张（%d 字节），跳过 %d 张，源端不可用 %d 张，警告 %d 条；",
+		report.FilesTotal, report.FilesCopied, report.BytesCopied, report.FilesSkipped,
+		report.FilesUnavailable, len(report.Warnings))
+	if report.DatabaseCopied {
+		fmt.Fprintln(stdout, "数据库已更新。")
+	} else {
+		fmt.Fprintln(stdout, "数据库无变化。")
+	}
+	fmt.Fprintf(stdout, "目标：%s\n", report.Target)
+	return exitOK
 }
 
 func resolvePaths(baseDir string) (config.Paths, error) {

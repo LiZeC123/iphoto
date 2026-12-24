@@ -219,6 +219,38 @@ func (s *Store) ListAssetsByStatus(ctx context.Context, status string) ([]Asset,
 	return out, rows.Err()
 }
 
+// BackupAsset 是增量备份需要的原图文件描述。只有原图位于 library/blobs 的
+// ready/hidden 资产属于 library；回收站文件在 runtime/trash，不在此集合中。
+type BackupAsset struct {
+	Hash    string
+	RelPath string
+	Size    int64
+}
+
+// ListBackupAssets 返回位于 library/blobs 的资产。备份会将该结果与目标旧
+// library.sqlite 中的同一结果比较，决定哪些文件已经成功复制过。
+func (s *Store) ListBackupAssets(ctx context.Context) ([]BackupAsset, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT hash, rel_path, size
+		FROM assets
+		WHERE status IN ('ready', 'hidden')
+		ORDER BY rel_path, hash`)
+	if err != nil {
+		return nil, fmt.Errorf("查询备份资产: %w", err)
+	}
+	defer rows.Close()
+
+	var out []BackupAsset
+	for rows.Next() {
+		var asset BackupAsset
+		if err := rows.Scan(&asset.Hash, &asset.RelPath, &asset.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, asset)
+	}
+	return out, rows.Err()
+}
+
 // AssetFilter 是图库列表的查询条件。
 type AssetFilter struct {
 	Q        string // 搜索表达式（AND/OR/NOT/括号/字段前缀），见 internal/search

@@ -320,6 +320,41 @@ go test ./...                PASS（新增 internal/metadata：32 个测试函�
 
 样本策略：全部夹具（PNG/JPEG/TIFF/ICC/IIM/IRB/zlib 炸弹）由测试代码现场构造，仓库不提交二进制图片；本轮未做真实图片黄金测试、`exiftool` 交叉验证与 fuzz，按用户安排后续视需要补充。
 
+### 3.11 相册列表分页与增量备份（2026-12-25）
+
+本轮实现见 [docs/07-album-pagination-and-incremental-backup.md](docs/07-album-pagination-and-incremental-backup.md)。按约定不实现相册摘要缓存，也不使用 Chrome/无头浏览器验证界面。
+
+```text
+make fmt                 PASS（gofmt -l cmd internal web 无输出）
+go test ./...            PASS（新增翻页存储/HTTP 测试；增量备份、恢复边界、失败中止、
+                         服务守卫和命令行 JSON 测试）
+go vet ./...             PASS
+npm run typecheck        PASS
+npm run build            PASS
+make build               PASS（bin/iphoto，内嵌分页后的前端）
+make iphtool             PASS（bin/iphtool，含 backup 命令）
+go test -race ...        PASS（backup/store/httpapi/iphtool 受影响包）
+GOOS=windows/linux       PASS（CGO_ENABLED=0 交叉构建 iphtool）
+```
+
+增量备份测试使用临时目录，不依赖真实局域网目标：首次全量、再次无变化零复制、只追加新文件、隐藏/回收站筛选、重命名新路径、源端删除仅留旧 blob、回收站恢复后重传、目标与源重叠拒绝，以及在去掉目标目录读权限后仍可完成新增备份（证明正常路径不依赖目标目录枚举）。相册分页覆盖倒序游标、过滤、总数、翻页期间新增相册不影响后续页、非法参数和旧版全量调用兼容。新文件 hash 异常当时会中止数据库切换，该行为已在 3.12 按用户要求改为源端告警并继续、目标写入失败仍中止。真实浏览器中的滚动、详情返回和手工备份验收仍由用户完成。
+
+### 3.12 备份源数据异常告警与「最新相册」访问顺序（2026-12-25）
+
+补充需求：
+
+- 备份不再因为源数据库记录与源文件不一致而中断。源文件存在但大小/hash 不一致时，按磁盘实际内容复制，原样复制数据库并记录 warning；源文件缺失/不可读时跳过该文件同样告警，不能让后续数据库提交把该路径误当成已复制，因此目标根目录增加隐藏清单 `.iphoto-backup-incomplete`，下一轮从旧数据库清单排除并在源文件恢复后自动重试。目标端写入等操作错误仍中止。
+- 浏览页「最新相册」改为按 `last_visited_at` 升序；从未访问（NULL）优先，同时间按 `id` 升序。排序使用游标分页，与「我的收藏」共用访问时间排序逻辑，不再按 `created_at` 导入顺序。
+
+```text
+go test ./...             PASS（新增源文件大小/hash 不一致继续、缺失文件告警与恢复重试、
+                         目标写失败仍中止、仅大小字段变化不重传、最新相册访问时间游标/HTTP 顺序测试）
+go vet ./...              PASS
+npm run typecheck         PASS
+npm run build             PASS
+make build && make iphtool PASS
+```
+
 ## 4. 操作步骤
 
 ```bash

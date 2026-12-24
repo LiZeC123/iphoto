@@ -197,34 +197,44 @@ func TestAlbumItemQueriesKeepMembershipIndexJoinOrder(t *testing.T) {
 	}
 }
 
-func TestListRecentAlbumHeadersCursorCoversAllAlbumsOnce(t *testing.T) {
+func TestListLeastVisitedAlbumHeadersCursorAndTieOrder(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
-	var albums []Album
-	for i, createdAt := range []string{
-		"2024-01-01T00:00:00",
-		"2024-01-03T00:00:00",
-		"2024-01-03T00:00:00",
-		"2024-01-02T00:00:00",
-		"2024-01-04T00:00:00",
-	} {
-		album, err := s.CreateAlbum(ctx, "相册", "manual", nil, nil)
+	newAlbum := func(name string) Album {
+		t.Helper()
+		album, err := s.CreateAlbum(ctx, name, "manual", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.DB().Exec(`UPDATE albums SET created_at = ? WHERE id = ?`, createdAt, album.ID); err != nil {
+		return album
+	}
+	neverA := newAlbum("从未 A")
+	neverB := newAlbum("从未 B")
+	oldest := newAlbum("最久未访问")
+	middle := newAlbum("中间")
+	tied := newAlbum("同一时刻")
+	tiedLater := newAlbum("同一时刻较大 ID")
+	for _, entry := range []struct {
+		id int64
+		at string
+	}{
+		{oldest.ID, "2024-01-01T00:00:00"},
+		{middle.ID, "2024-01-02T00:00:00"},
+		{tied.ID, "2024-01-03T00:00:00"},
+		{tiedLater.ID, "2024-01-03T00:00:00"},
+	} {
+		if _, err := s.VisitAlbum(ctx, entry.id, entry.at); err != nil {
 			t.Fatal(err)
 		}
-		album.CreatedAt = createdAt
-		albums = append(albums, album)
-		_ = i
 	}
-	want := []int64{albums[4].ID, albums[2].ID, albums[1].ID, albums[3].ID, albums[0].ID}
+	// 从未访问的按 id 升序排在最前；之后按 last_visited_at 升序、id 升序。
+	// 这个顺序与创建时间倒序完全不同，确保“最新相册”已不再按导入顺序。
+	want := []int64{neverA.ID, neverB.ID, oldest.ID, middle.ID, tied.ID, tiedLater.ID}
 
 	var got []int64
-	var after *RecentAlbumCursor
+	var after *FavoriteAlbumCursor
 	for {
-		rows, total, err := s.ListRecentAlbumHeaders(ctx, after, 2)
+		rows, total, err := s.ListLeastVisitedAlbumHeaders(ctx, after, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,10 +248,14 @@ func TestListRecentAlbumHeadersCursorCoversAllAlbumsOnce(t *testing.T) {
 			break
 		}
 		last := rows[len(rows)-1]
-		after = &RecentAlbumCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+		after = &FavoriteAlbumCursor{ID: last.ID}
+		if last.LastVisitedAt != nil {
+			v := *last.LastVisitedAt
+			after.LastVisitedAt = &v
+		}
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("recent order = %v, want %v", got, want)
+		t.Fatalf("least-visited order = %v, want %v", got, want)
 	}
 }
 
@@ -326,4 +340,97 @@ func favoriteIDs(t *testing.T, s *Store, pageSize, wantTotal int) []int64 {
 		}
 	}
 	return out
+}
+
+func TestListAlbumsPageUsesKeysetAndKeepsFilteredTotal(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	ids := make([]int64, 0, 5)
+	for i := 0; i < 5; i++ {
+		typ := "manual"
+		if i%2 == 1 {
+			typ = "smart"
+		}
+		rule := `{"op":"and","children":[{"type":"tag","value":"旅行"}]}`
+		var ruleJSON *string
+		if typ == "smart" {
+			ruleJSON = &rule
+		}
+		album, err := s.CreateAlbum(ctx, fmt.Sprintf("相册-%d", i), typ, nil, ruleJSON)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, album.ID)
+	}
+	// 前两个相册故意拥有相同时间，用 id 作为稳定的第二排序键。
+	for i, id := range ids {
+		created := "2025-01-05T00:00:00"
+		if i < 2 {
+			created = "2025-01-01T00:00:00"
+		}
+		if _, err := s.DB().Exec(`UPDATE albums SET created_at = ? WHERE id = ?`, created, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first, total, hasMore, err := s.ListAlbumsPage(ctx, "", "", nil, 3)
+	if err != nil {
+		t.Fatalf("ListAlbumsPage first: %v", err)
+	}
+	if total != 5 || len(first) != 3 {
+		t.Fatalf("first = %d, total = %d; want 3 and 5", len(first), total)
+	}
+	if !hasMore {
+		t.Fatal("first page should report a next page")
+	}
+	if first[0].ID != ids[4] || first[1].ID != ids[3] || first[2].ID != ids[2] {
+		t.Fatalf("first-page order = %v, want %v", []int64{first[0].ID, first[1].ID, first[2].ID},
+			[]int64{ids[4], ids[3], ids[2]})
+	}
+
+	// 翻页过程中插入一个更新的相册，不应该让下一页偏移或重复。
+	fresh, err := s.CreateAlbum(ctx, "翻页时新增", "manual", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := first[len(first)-1]
+	second, total, hasMore, err := s.ListAlbumsPage(ctx, "", "", &AlbumListCursor{CreatedAt: last.CreatedAt, ID: last.ID}, 3)
+	if err != nil {
+		t.Fatalf("ListAlbumsPage second: %v", err)
+	}
+	if total != 6 {
+		t.Fatalf("second total = %d, want current matching total 6", total)
+	}
+	if len(second) != 2 {
+		t.Fatalf("second len = %d, want 2", len(second))
+	}
+	if hasMore {
+		t.Fatal("second page should be the last page")
+	}
+	if second[0].ID != ids[1] || second[1].ID != ids[0] {
+		t.Fatalf("second-page ids = %d,%d; want %d,%d", second[0].ID, second[1].ID, ids[1], ids[0])
+	}
+	if fresh.ID == second[0].ID || fresh.ID == second[1].ID {
+		t.Fatal("new album inserted above the cursor must not appear in a later page")
+	}
+
+	smart, total, _, err := s.ListAlbumsPage(ctx, "", "smart", nil, 10)
+	if err != nil {
+		t.Fatalf("smart page: %v", err)
+	}
+	if total != 2 || len(smart) != 2 {
+		t.Fatalf("smart filtered = %d, total = %d; want 2", len(smart), total)
+	}
+	for _, album := range smart {
+		if album.Type != "smart" {
+			t.Fatalf("non-smart album in filtered page: %+v", album)
+		}
+	}
+	search, total, _, err := s.ListAlbumsPage(ctx, "相册-", "", nil, 10)
+	if err != nil {
+		t.Fatalf("search page: %v", err)
+	}
+	if total != 5 || len(search) != 5 {
+		t.Fatalf("search filtered = %d, total = %d; want 5", len(search), total)
+	}
 }
