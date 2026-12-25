@@ -187,6 +187,23 @@ Token 以明文保存在 `library/library.sqlite` 的 `phone_devices.token`；`l
 - `/api/health` 可查看版本、数据库 schema 版本、活动导入批次、ffmpeg 状态。
 - 日志位于 `runtime/logs/app.log`，按 10MB 滚动。
 
+## 10 万+ 图库实测
+
+2026-12-25 在一台 Debian 12 NAS（Intel Celeron 1007U 双核、3.7 GiB 内存、ext4）上，对一份生产库快照（105,035 条资产记录，其中 102,094 个可用资产、合计 26.94 GiB；2,941 个在回收站）做了只读统计，并汇总了两段接口访问日志：
+
+| 指标 | 结果 |
+| --- | --- |
+| 测试主机 | Debian 12，Intel Celeron 1007U（2 核），3.7 GiB 内存，ext4 |
+| 元数据 | 单个 SQLite 文件 89.8 MiB，`PRAGMA integrity_check` 通过；平均 896 B/条资产记录 |
+| 组织数据 | 1,465 个相册、103,329 条相册成员关系、101,857 个被相册引用的可用资产 |
+| 图库列表 `/api/assets` | 4 次：p50 539 ms，p95 932 ms，最大 932 ms |
+| 标签 `/api/tags` | 15 次：p50 217 ms，p95 535 ms |
+| 时间线月份 `/api/timeline/months` | 825 ms（1 次） |
+| 相册列表 / 浏览页相册 | 241 ms（1 次）/ 5 次 p50 82 ms，最大 167 ms |
+| 扩展日志样本 | 711 条请求、0 个 5xx、最大 932 ms（其中 650 条为缩略图请求） |
+
+扩展样本取自 2026-12-25 13:00:03–13:00:44（+08:00）的 711 条 API 日志；其中 577 条是缩略图未就绪时的 404（0 ms 级快速返回），整体 p50/p95 会被这类请求拉低，判断页面接口请看分路由数据。耗时来自日志字段 `dur_ms`（服务端处理耗时），此前另有一段 24 条日志的小样本。两段均为页面浏览采样，不是压测结论或 SLA。数据口径、完整分路由表、日志统计 / 数据库统计 / 主机信息采集脚本（`scripts/perf/`）和脱敏说明见 [docs/08-large-library-performance.md](./docs/08-large-library-performance.md)。
+
 ## 发布 Release
 
 推送 `v*` tag 会自动触发 [`.github/workflows/release.yml`](./.github/workflows/release.yml)，在 GitHub Actions 中构建三平台发布包并创建 Release：
@@ -267,6 +284,7 @@ iphoto/
 ├── docs/05-album-browse-performance-and-favorites.md # 相册查询优化、收藏模式与返回恢复
 ├── docs/06-browse-ux-and-maintenance-cli.md # 浏览交互优化与本地维护 CLI
 ├── docs/07-album-pagination-and-incremental-backup.md # 相册列表分页与增量备份
+├── docs/08-large-library-performance.md # 10 万+ 图库性能数据、口径与脱敏
 ├── ENVIRONMENT.md             # 环境、权限与验证记录
 ├── Makefile                   # 构建/运行/自检/发布入口
 ├── logo.png                   # README、网页 favicon 与导航品牌图标的源文件
@@ -291,7 +309,9 @@ iphoto/
 │   ├── src/components/        # AssetGrid、PhotoViewer、MetadataOverlay、AssetThumb 等
 │   ├── src/views/             # 图库/浏览/时间线/相似图片/相册/详情/标签/导入/回收站/设置
 │   └── dist/.gitkeep          # 占位；make web-build 生成真实产物
-└── scripts/{env,verify-env,package-release}.sh
+└── scripts/
+    ├── {env,verify-env,package-release}.sh
+    └── perf/                  # 主机信息 / 数据库统计 / 接口日志耗时采集
 ```
 
 
