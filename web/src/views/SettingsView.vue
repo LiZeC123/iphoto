@@ -2,16 +2,14 @@
 import { onMounted, ref } from 'vue'
 
 import { fetchHealth, type Health } from '@/api/health'
-import { importApi } from '@/api/import'
 import { errorMessage, settingsApi } from '@/api/settings'
 import { timeRulesApi } from '@/api/timeRules'
-import type { ImportBatch, TimeRule, VerifyReport } from '@/api/types'
+import type { TimeRule } from '@/api/types'
 import PageShell from '@/components/PageShell.vue'
-import { formatDate } from '@/utils/format'
+import SystemResources from '@/components/SystemResources.vue'
 
 const health = ref<Health | null>(null)
 const rules = ref<TimeRule[]>([])
-const batches = ref<ImportBatch[]>([])
 const error = ref('')
 const notice = ref('')
 
@@ -20,10 +18,6 @@ const testPattern = ref(`IMG_(?P<year>\\d{4})(?P<month>\\d{2})(?P<day>\\d{2})_(?
 const testFilename = ref('IMG_20230501_120000.jpg')
 const testResult = ref<{ matched: boolean; takenAt: string } | null>(null)
 const testError = ref('')
-
-const verifyFull = ref(false)
-const verifying = ref(false)
-const report = ref<VerifyReport | null>(null)
 
 const busy = ref(false)
 const shuttingDown = ref(false)
@@ -40,14 +34,6 @@ async function loadHealth(): Promise<void> {
 async function loadRules(): Promise<void> {
   try {
     rules.value = (await timeRulesApi.list()).items
-  } catch (err) {
-    error.value = errorMessage(err)
-  }
-}
-
-async function loadBatches(): Promise<void> {
-  try {
-    batches.value = (await settingsApi.batches()).items
   } catch (err) {
     error.value = errorMessage(err)
   }
@@ -112,30 +98,6 @@ async function runTest(): Promise<void> {
   }
 }
 
-async function verify(): Promise<void> {
-  verifying.value = true
-  report.value = null
-  error.value = ''
-  try {
-    report.value = await settingsApi.verify(verifyFull.value)
-  } catch (err) {
-    error.value = errorMessage(err)
-  } finally {
-    verifying.value = false
-  }
-}
-
-async function cleanupBatch(batch: ImportBatch): Promise<void> {
-  if (!window.confirm(`清理批次 #${batch.id} 的导入明细？CSV 报告将不可用（图片不受影响）。`)) return
-  try {
-    const res = await importApi.cleanup(batch.id)
-    notice.value = `已清理 ${res.deleted} 条导入明细`
-    await loadBatches()
-  } catch (err) {
-    error.value = errorMessage(err)
-  }
-}
-
 async function shutdownService(): Promise<void> {
   shuttingDown.value = true
   error.value = ''
@@ -151,17 +113,27 @@ async function shutdownService(): Promise<void> {
 }
 
 onMounted(async () => {
-  await Promise.all([loadHealth(), loadRules(), loadBatches()])
+  await Promise.all([loadHealth(), loadRules()])
 })
 </script>
 
 <template>
-  <PageShell title="设置" subtitle="运行信息、时间解析规则、完整性与导入历史">
+  <PageShell title="设置" subtitle="运行信息与时间解析规则">
     <p v-if="error" class="banner error">{{ error }}</p>
     <p v-if="notice" class="banner">{{ notice }}</p>
 
     <section class="panel">
-      <div class="panel-head"><h2>运行信息</h2></div>
+      <div class="panel-head run-info-head">
+        <h2>运行信息</h2>
+        <button
+          class="btn btn-danger shutdown-button"
+          type="button"
+          :disabled="shuttingDown"
+          @click="shutdownService"
+        >
+          {{ shuttingDown ? '正在关闭…' : '关闭 iphoto 服务' }}
+        </button>
+      </div>
       <dl v-if="health" class="kv">
         <dt>版本</dt><dd>{{ health.version }}（schema v{{ health.schema_version }}）</dd>
         <dt>监听</dt><dd>127.0.0.1:{{ health.port }}</dd>
@@ -172,51 +144,10 @@ onMounted(async () => {
           {{ health.ffmpeg ? '可用（视频缩略图）' : '未安装（视频缩略图不可用，MP4 仍可播放）' }}
         </dd>
       </dl>
+      <SystemResources />
       <p class="hint dim">
         备份：停止服务后整体复制 library/ 即可；runtime/（缩略图、预览图、回收站、日志、导出）不需要备份。端口与路径写死，不可在运行时修改。
       </p>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>完整性校验</h2>
-        <label class="inline-check">
-          <input v-model="verifyFull" type="checkbox" />
-          重算 SHA-256（较慢）
-        </label>
-        <button class="btn btn-primary" :disabled="verifying" @click="verify">
-          {{ verifying ? '校验中…' : '开始校验' }}
-        </button>
-      </div>
-      <p class="hint dim">
-        检查 ready 图片的文件是否存在、大小是否一致，扫描 CAS 中的孤儿文件；缺失记录会标记为 missing，不会自动删除。
-      </p>
-      <div v-if="report" class="verify-report">
-        <p>
-          检查 {{ report.checked }} 张，耗时 {{ report.duration_ms }}ms
-          <template v-if="report.hashed">，重算哈希 {{ report.hashed }} 张</template>
-          ；标记 missing {{ report.marked_missing }} 张。
-        </p>
-        <p v-if="report.missing.length" class="issue-line">
-          缺失 {{ report.missing.length }}：
-          <span class="mono">{{ report.missing.map((i) => i.original_name).join('、') }}</span>
-        </p>
-        <p v-if="report.size_mismatch.length" class="issue-line">
-          大小不符 {{ report.size_mismatch.length }}：
-          <span class="mono">{{ report.size_mismatch.map((i) => i.original_name).join('、') }}</span>
-        </p>
-        <p v-if="report.hash_mismatch.length" class="issue-line">
-          哈希不符 {{ report.hash_mismatch.length }}：
-          <span class="mono">{{ report.hash_mismatch.map((i) => i.original_name).join('、') }}</span>
-        </p>
-        <p v-if="report.orphans.length" class="issue-line">
-          孤儿文件 {{ report.orphans.length }}：
-          <span class="mono">{{ report.orphans.slice(0, 10).join('、') }}</span>
-        </p>
-        <p v-if="!report.missing.length && !report.size_mismatch.length && !report.hash_mismatch.length && !report.orphans.length" class="ok-line">
-          未发现问题。
-        </p>
-      </div>
     </section>
 
     <section class="panel">
@@ -259,47 +190,6 @@ onMounted(async () => {
       </p>
     </section>
 
-    <section class="panel">
-      <div class="panel-head"><h2>关闭服务</h2></div>
-      <p class="hint dim">
-        通过信号（Ctrl+C / 关闭终端）退出在部分平台并不可靠，Windows 上直接关闭窗口还可能跳过优雅关闭。
-        这里的按钮会显式走优雅关闭：先取消进行中的导入并等待收尾，再停止 HTTP 服务、释放端口与数据库连接。
-      </p>
-      <div class="toolbar">
-        <button class="btn btn-danger" :disabled="shuttingDown" @click="shutdownService">
-          {{ shuttingDown ? '正在关闭…' : '关闭 iphoto 服务' }}
-        </button>
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>导入历史</h2>
-        <button class="btn btn-sm" @click="loadBatches">刷新</button>
-      </div>
-      <table v-if="batches.length" class="data-table">
-        <thead>
-          <tr><th>批次</th><th>源目录</th><th>状态</th><th>明细</th><th>开始时间</th><th class="actions-col">操作</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="batch in batches" :key="batch.id">
-            <td>
-              #{{ batch.id }}
-              <span v-if="batch.source === 'phone'" class="tag">手机</span>
-            </td>
-            <td class="mono ellipsis" :title="batch.source_path">{{ batch.source_path }}</td>
-            <td class="dim">{{ batch.status }}</td>
-            <td class="dim">{{ batch.item_count }}</td>
-            <td class="dim">{{ formatDate(batch.started_at) }}</td>
-            <td class="actions">
-              <button class="btn btn-sm" :disabled="!batch.item_count" @click="cleanupBatch(batch)">清理明细</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="dim">暂无导入记录。</p>
-    </section>
-
     <Teleport to="body">
       <div v-if="shutdownRequested" class="shutdown-mask">
         <div class="shutdown-card">
@@ -329,32 +219,26 @@ onMounted(async () => {
   overflow-wrap: anywhere;
 }
 
-.inline-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-dim);
-  font-size: 12px;
+/* 关闭服务按钮并入运行信息标题行；窄屏时折到标题下方并占满整行。 */
+.run-info-head {
+  flex-wrap: wrap;
 }
 
-.verify-report {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 13px;
+.shutdown-button {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
-.verify-report p {
-  margin: 4px 0;
-}
+@media (max-width: 767px) {
+  .run-info-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
 
-.issue-line {
-  color: #ffb4b4;
-}
-
-.ok-line {
-  color: var(--ok);
+  .shutdown-button {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 
 .prio-col {
@@ -410,7 +294,4 @@ onMounted(async () => {
   font-size: 13px;
 }
 
-.shutdown-card .toolbar {
-  justify-content: center;
-}
 </style>

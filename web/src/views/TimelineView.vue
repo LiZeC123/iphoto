@@ -22,6 +22,8 @@ const page = ref(1)
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
+/** 请求代次：切换年月筛选时作废旧请求，避免旧排序/旧页覆盖新结果。 */
+let loadGeneration = 0
 
 const viewerOpen = ref(false)
 const viewerIndex = ref(0)
@@ -88,25 +90,29 @@ async function loadMonths(): Promise<void> {
 }
 
 async function load(reset: boolean): Promise<void> {
-  if (loading.value) return
+  if (!reset && loading.value) return
+  const generation = ++loadGeneration
+  const nextPage = reset ? 1 : page.value + 1
+  if (reset) page.value = 1
   loading.value = true
   error.value = ''
   try {
-    const nextPage = reset ? 1 : page.value + 1
     const res = await assetsApi.list({
       from: filter.value,
       to: filter.value,
-      sort: 'taken_at_asc', // 时间线按照时间升序排列更符合直觉
+      // 没有年月筛选时最新在前；选择年/月筛选后按拍摄时间升序，排序与分页交给后端。
+      sort: filter.value ? 'taken_at_asc' : 'taken_at_desc',
       page: nextPage,
       page_size: PAGE_SIZE,
     })
+    if (generation !== loadGeneration) return
     items.value = reset ? res.items : [...items.value, ...res.items]
     total.value = res.total
     page.value = nextPage
   } catch (err) {
-    error.value = errorMessage(err)
+    if (generation === loadGeneration) error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (generation === loadGeneration) loading.value = false
   }
 }
 
@@ -280,6 +286,7 @@ onMounted(async () => {
         @close="viewerOpen = false"
         @updated="onUpdated"
         @deleted="onDeleted"
+        @changed="reloadAll"
       />
     </div>
   </PageShell>

@@ -254,6 +254,7 @@ onMounted(() => {
         @close="viewerOpen = false"
         @updated="onUpdated"
         @deleted="onDeleted"
+        @changed="load(true)"
       />
     </div>
   </PageShell>

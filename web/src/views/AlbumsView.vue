@@ -6,6 +6,7 @@ import { albumsApi } from '@/api/albums'
 import { errorMessage } from '@/api/settings'
 import type { Album } from '@/api/types'
 import AlbumCardActions from '@/components/AlbumCardActions.vue'
+import AlbumRenameDialog from '@/components/AlbumRenameDialog.vue'
 import AssetThumb from '@/components/AssetThumb.vue'
 import PageShell from '@/components/PageShell.vue'
 import TagSelector from '@/components/TagSelector.vue'
@@ -15,6 +16,7 @@ import {
   takeAlbumListRestore,
   type AlbumListSnapshot,
 } from '@/state/albumList'
+import { albumNameError, normalizeAlbumName } from '@/utils/albumName'
 import { buildRule } from '@/utils/smartRule'
 
 const router = useRouter()
@@ -38,6 +40,7 @@ const createOpen = ref(false)
 const menuAlbumId = ref<number | null>(null)
 const favoriteBusyId = ref<number | null>(null)
 const deleteBusyId = ref<number | null>(null)
+const renameTarget = ref<Album | null>(null)
 let viewActive = true
 let loadGeneration = 0
 let sentinelObserver: IntersectionObserver | undefined
@@ -147,8 +150,9 @@ function observeSentinel(): void {
 async function create(): Promise<void> {
   error.value = ''
   notice.value = ''
-  if (!form.value.name.trim()) {
-    error.value = '请输入相册名'
+  const nameIssue = albumNameError(form.value.name)
+  if (nameIssue) {
+    error.value = nameIssue
     return
   }
   let rule: unknown
@@ -163,7 +167,7 @@ async function create(): Promise<void> {
   creating.value = true
   try {
     const album = await albumsApi.create({
-      name: form.value.name.trim(),
+      name: normalizeAlbumName(form.value.name),
       type: form.value.type,
       description: form.value.description.trim() || undefined,
       rule_json: rule,
@@ -199,6 +203,19 @@ function replaceAlbum(updated: Album): void {
   if (index < 0) return
   albums.value[index] = updated
   albums.value = [...albums.value]
+}
+
+function openRename(album: Album): void {
+  menuAlbumId.value = null
+  renameTarget.value = album
+}
+
+function onRenamed(updated: Album): void {
+  // 只就地替换这一张卡片，不重拉列表，保留已加载的页、筛选和滚动位置。
+  replaceAlbum(updated)
+  renameTarget.value = null
+  notice.value = `已重命名为「${updated.name}」`
+  error.value = ''
 }
 
 async function toggleFavorite(album: Album): Promise<void> {
@@ -404,6 +421,7 @@ watch(
           :menu-open="menuAlbumId === album.id"
           @favorite="toggleFavorite(album)"
           @toggle-menu="menuAlbumId = menuAlbumId === album.id ? null : album.id"
+          @rename="openRename(album)"
           @delete="deleteAlbum(album)"
         />
       </article>
@@ -430,6 +448,13 @@ watch(
       ref="loadMoreSentinel"
       class="album-load-sentinel"
       aria-hidden="true"
+    />
+
+    <AlbumRenameDialog
+      v-if="renameTarget"
+      :album="renameTarget"
+      @close="renameTarget = null"
+      @renamed="onRenamed"
     />
   </PageShell>
 </template>

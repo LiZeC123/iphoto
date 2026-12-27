@@ -6,6 +6,7 @@ import { basename, errorMessage, settingsApi } from '@/api/settings'
 import type {
   AlbumDirectoryScan,
   DuplicateItem,
+  ImportBatch,
   ImportProgress,
   ImportScan,
   UnsupportedInfo,
@@ -15,11 +16,18 @@ import PhoneImportPanel from '@/components/PhoneImportPanel.vue'
 import TagSelector from '@/components/TagSelector.vue'
 import UnsupportedReport from '@/components/UnsupportedReport.vue'
 import { useCompactLayout } from '@/composables/useCompactLayout'
-import { formatBytes, formatPercent } from '@/utils/format'
+import { formatBytes, formatDate, formatPercent } from '@/utils/format'
 
+type ImportTab = 'files' | 'albums' | 'phone'
+
+const activeTab = ref<ImportTab>('files')
 const path = ref('')
-const importMode = ref<'files' | 'albums'>('files')
+// 本地两个 tab 共用同一份路径与标签输入；手机 tab 的表单状态留在 PhoneImportPanel 内。
+const importMode = computed<'files' | 'albums'>(() =>
+  activeTab.value === 'albums' ? 'albums' : 'files',
+)
 const importTags = ref<string[]>([])
+const moveSource = ref(true)
 const scan = ref<ImportScan | null>(null)
 const albumScan = ref<AlbumDirectoryScan | null>(null)
 const scanning = ref(false)
@@ -29,6 +37,7 @@ const duplicates = ref<DuplicateItem[]>([])
 const error = ref('')
 const notice = ref('')
 const busy = ref(new Set<number>())
+const batches = ref<ImportBatch[]>([])
 const compact = useCompactLayout()
 const optionsOpen = ref(false)
 
@@ -86,6 +95,7 @@ async function refresh(id: number): Promise<void> {
     } else {
       clearTimer()
       await loadDuplicates(id)
+      void loadBatches()
     }
   } catch (err) {
     clearTimer()
@@ -130,8 +140,8 @@ async function startImport(): Promise<void> {
   try {
     const { batch_id } =
       importMode.value === 'albums'
-        ? await importApi.startAlbums(path.value.trim(), importTags.value)
-        : await importApi.start(path.value.trim(), importTags.value)
+        ? await importApi.startAlbums(path.value.trim(), importTags.value, moveSource.value ? 'move' : 'copy')
+        : await importApi.start(path.value.trim(), importTags.value, moveSource.value ? 'move' : 'copy')
     scan.value = null
     albumScan.value = null
     duplicates.value = []
@@ -150,6 +160,7 @@ async function startImport(): Promise<void> {
     if (compact.value) optionsOpen.value = false
     clearTimer()
     timer = setTimeout(() => void refresh(batch_id), 300)
+    void loadBatches()
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -157,13 +168,8 @@ async function startImport(): Promise<void> {
   }
 }
 
-function chooseImportMode(next: 'files' | 'albums'): void {
-  if (next === importMode.value) return
-  importMode.value = next
-  scan.value = null
-  albumScan.value = null
-  error.value = ''
-  notice.value = ''
+function chooseTab(next: ImportTab): void {
+  activeTab.value = next
 }
 
 async function cancelImport(): Promise<void> {
@@ -210,6 +216,26 @@ async function cleanup(): Promise<void> {
     const res = await importApi.cleanup(batchId.value)
     duplicates.value = []
     notice.value = `已清理 ${res.deleted} 条导入明细`
+    void loadBatches()
+  } catch (err) {
+    error.value = errorMessage(err)
+  }
+}
+
+async function loadBatches(): Promise<void> {
+  try {
+    batches.value = (await settingsApi.batches()).items
+  } catch (err) {
+    error.value = errorMessage(err)
+  }
+}
+
+async function cleanupBatch(batch: ImportBatch): Promise<void> {
+  if (!window.confirm(`清理批次 #${batch.id} 的导入明细？CSV 报告将不可用（图片不受影响）。`)) return
+  try {
+    const res = await importApi.cleanup(batch.id)
+    notice.value = `已清理 ${res.deleted} 条导入明细`
+    await loadBatches()
   } catch (err) {
     error.value = errorMessage(err)
   }
@@ -234,9 +260,11 @@ function onPhoneStarted(batchId: number): void {
   }
   clearTimer()
   timer = setTimeout(() => void refresh(batchId), 300)
+  void loadBatches()
 }
 
 onMounted(async () => {
+  void loadBatches()
   try {
     const settings = await settingsApi.all()
     path.value = settings.last_import_path ?? ''
@@ -266,34 +294,57 @@ onBeforeUnmount(clearTimer)
 
 <template>
   <PageShell title="导入" subtitle="从本地目录或手机（PhoneDock）导入到 library/。">
-    <div class="import-modes" role="tablist" aria-label="本地导入模式">
+    <div class="import-tabs" role="tablist" aria-label="导入方式">
       <button
-        class="import-mode"
-        :class="{ active: importMode === 'files' }"
+        id="import-tab-files"
+        class="import-tab"
+        :class="{ active: activeTab === 'files' }"
         type="button"
         role="tab"
-        :aria-selected="importMode === 'files'"
-        @click="chooseImportMode('files')"
+        aria-controls="import-local-panel"
+        :aria-selected="activeTab === 'files'"
+        @click="chooseTab('files')"
       >
         递归导入目录
       </button>
       <button
-        class="import-mode"
-        :class="{ active: importMode === 'albums' }"
+        id="import-tab-albums"
+        class="import-tab"
+        :class="{ active: activeTab === 'albums' }"
         type="button"
         role="tab"
-        :aria-selected="importMode === 'albums'"
-        @click="chooseImportMode('albums')"
+        aria-controls="import-local-panel"
+        :aria-selected="activeTab === 'albums'"
+        @click="chooseTab('albums')"
       >
         按子目录导入相册
       </button>
-    </div>
-
-    <div class="mobile-panel-toggle">
-      <button class="btn" type="button" :aria-expanded="optionsOpen" @click="optionsOpen = !optionsOpen">
-        {{ optionsOpen ? '收起导入选项' : '展开导入选项' }}
+      <button
+        id="import-tab-phone"
+        class="import-tab"
+        :class="{ active: activeTab === 'phone' }"
+        type="button"
+        role="tab"
+        aria-controls="import-phone-panel"
+        :aria-selected="activeTab === 'phone'"
+        @click="chooseTab('phone')"
+      >
+        从手机导入
       </button>
     </div>
+
+    <div
+      v-show="activeTab !== 'phone'"
+      id="import-local-panel"
+      class="import-tab-panel"
+      role="tabpanel"
+      aria-label="本地导入"
+    >
+      <div class="mobile-panel-toggle">
+        <button class="btn" type="button" :aria-expanded="optionsOpen" @click="optionsOpen = !optionsOpen">
+          {{ optionsOpen ? '收起导入选项' : '展开导入选项' }}
+        </button>
+      </div>
     <div v-show="!compact || optionsOpen" class="import-options">
     <section class="panel">
       <div class="panel-head">
@@ -324,14 +375,14 @@ onBeforeUnmount(clearTimer)
           {{ starting ? '启动中…' : '开始导入' }}
         </button>
       </div>
-      <p v-if="scan" class="hint">
+      <p v-if="importMode === 'files' && scan" class="hint">
         扫描到 <strong>{{ scan.total }}</strong> 个可导入文件<template v-if="scan.unreadable"
           >，{{ scan.unreadable }} 个路径不可读</template
         ><template v-if="scan.unsupported.total"
           >，<strong class="warn-text">{{ scan.unsupported.total }}</strong> 个文件类型不支持</template
         >。<span class="mono dim">{{ scan.path }}</span>
       </p>
-      <template v-if="albumScan">
+      <template v-if="importMode === 'albums' && albumScan">
         <p class="hint">
           结构预检：<strong>{{ albumScan.groups.length }}</strong> 个子目录，
           <strong>{{ albumScan.total }}</strong> 个可导入文件。
@@ -353,7 +404,14 @@ onBeforeUnmount(clearTimer)
           </div>
         </div>
       </template>
-      <UnsupportedReport v-if="scan" :info="scan.unsupported" />
+      <UnsupportedReport v-if="importMode === 'files' && scan" :info="scan.unsupported" />
+      <label class="move-option">
+        <input v-model="moveSource" type="checkbox" />
+        <span>
+          移动原文件（默认）
+          <small class="dim">仅限与图库位于同一文件系统；跨文件系统会拒绝并提示改用复制模式。成功后源路径会消失。</small>
+        </span>
+      </label>
       <label class="field-label import-tag-label" for="import-tags">导入标签（可选）</label>
       <TagSelector id="import-tags" v-model="importTags" placeholder="选择或输入标签，导入完成后统一添加" />
 
@@ -363,13 +421,22 @@ onBeforeUnmount(clearTimer)
         图片仍按内容哈希去重，库内已有图片也会加入对应相册。标签只添加到本次新入库的文件。
       </p>
       <p v-else class="hint dim">
-        支持 jpg/jpeg/png/gif/webp/bmp/tif/tiff/avif/heic/heif 与 mp4 视频，递归所有子目录；跳过隐藏文件与符号链接。源文件只读，不移动、不改名、不删除。
+        支持 jpg/jpeg/png/gif/webp/bmp/tif/tiff/avif/heic/heif 与 mp4 视频，递归所有子目录；跳过隐藏文件与符号链接。未勾选“移动原文件”时源文件只读，不移动、不改名、不删除；勾选后成功导入的内容会从源目录移入库内。
         mp4 会原样入库并可在详情页播放；缩略图需要系统安装 ffmpeg（未安装时显示 ▶ 占位，不影响播放）。
         动图 WebP 可导入和查看，但暂时不会生成网格缩略图；HEIC/HEIF 在查看器中由服务端转成 JPEG 预览（AVIF 浏览器原生支持）；标签只会添加到本次新导入的文件。
       </p>
     </section>
+    </div>
+    </div>
 
-    <PhoneImportPanel :busy="running" @started="onPhoneStarted" />
+    <div
+      v-show="activeTab === 'phone'"
+      id="import-phone-panel"
+      class="import-tab-panel"
+      role="tabpanel"
+      aria-label="从手机导入"
+    >
+      <PhoneImportPanel :busy="running" @started="onPhoneStarted" />
     </div>
 
     <p v-if="error" class="banner error">{{ error }}</p>
@@ -492,5 +559,125 @@ onBeforeUnmount(clearTimer)
       </table>
       <p class="hint dim">替换只改库内文件名，不复制内容、不改动源文件。</p>
     </section>
+
+    <section class="panel import-history">
+      <div class="panel-head">
+        <h2>导入历史</h2>
+        <button class="btn btn-sm" type="button" @click="loadBatches">刷新</button>
+      </div>
+      <table v-if="batches.length" class="data-table">
+        <thead>
+          <tr>
+            <th>批次</th>
+            <th>源目录</th>
+            <th>状态</th>
+            <th>明细</th>
+            <th>开始时间</th>
+            <th class="actions-col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="batch in batches" :key="batch.id">
+            <td>
+              #{{ batch.id }}
+              <span v-if="batch.source === 'phone'" class="tag">手机</span>
+            </td>
+            <td class="mono ellipsis" :title="batch.source_path">{{ batch.source_path }}</td>
+            <td class="dim">{{ batch.status }}</td>
+            <td class="dim">{{ batch.item_count }}</td>
+            <td class="dim">{{ formatDate(batch.started_at) }}</td>
+            <td class="actions">
+              <a
+                v-if="batch.status !== 'running'"
+                class="btn btn-sm"
+                :href="importApi.reportUrl(batch.id)"
+                download
+              >
+                CSV
+              </a>
+              <button
+                class="btn btn-sm"
+                type="button"
+                :disabled="!batch.item_count"
+                @click="cleanupBatch(batch)"
+              >
+                清理明细
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="dim">暂无导入记录。</p>
+    </section>
   </PageShell>
 </template>
+
+<style scoped>
+.import-tabs {
+  display: inline-flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+
+.import-tab {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.import-tab.active {
+  background: rgba(76, 141, 255, 0.18);
+  color: var(--accent);
+}
+
+.import-tag-label {
+  margin-top: 14px;
+}
+
+.move-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 14px 0 4px;
+  font-size: 13px;
+}
+
+.move-option input {
+  margin-top: 3px;
+}
+
+.move-option small {
+  display: block;
+  margin-top: 2px;
+}
+
+.import-history .actions-col {
+  width: 150px;
+}
+
+@media (max-width: 767px) {
+  .import-tabs {
+    display: flex;
+    width: 100%;
+    margin-bottom: 12px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .import-tab {
+    flex: 1 0 auto;
+    min-height: 44px;
+    padding: 0 10px;
+  }
+}
+</style>

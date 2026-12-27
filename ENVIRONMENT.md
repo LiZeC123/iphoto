@@ -355,6 +355,56 @@ npm run build             PASS
 make build && make iphtool PASS
 ```
 
+### 3.13 导入、完整性、转码与故事板（2026-12-27）
+
+本轮按 [docs/09-import-maintenance-and-video-operations.md](docs/09-import-maintenance-and-video-operations.md) 实现，最终确认的两处调整是：手动目标码率作为浏览器全局默认值，不按资产分别记录；运行信息只展示 CPU 型号、逻辑核心和磁盘，不采集 CPU 利用率。
+
+```text
+gofmt -l cmd internal web   无输出
+go test ./...               PASS（新增移动导入、完整性计划只读/内容替换关联继承/缺失/孤儿、
+                          码率公式、转码任务、真实 ffmpeg 样例转码与关联继承、故事板规则和真实取帧、
+                          数据目录锁互斥、增量备份字节进度、itkit verify JSON/非交互只读测试）
+go vet ./...                PASS
+npm run typecheck           PASS
+npm run build               PASS
+GOOS=windows/linux CGO_ENABLED=0 go build ./cmd/app ./cmd/itkit  PASS
+go build -o bin/iphoto ./cmd/app && go build -o bin/itkit ./cmd/itkit  PASS
+```
+
+另用隔离数据目录和 `httptest` 做了 API 流程验证：本地移动导入使源文件消失；转码预览返回实际码率和推荐码率；创建 H.264 低档任务后旧记录变 `trashed`、新记录可读且码率/编码已保存；故事板客户端按规定张数生成 JPEG；`/api/system/info` 返回 CPU 型号与磁盘；删除的 `/api/settings/verify` 返回 404。真实 ffmpeg 样例转码使用本机 `h264_videotoolbox`，任务成功并保留标签。
+
+未用浏览器做界面验收。以下项目需人工在真实浏览器确认：设置页右侧关闭按钮和完整性子面板移除；导入页三 tab 的状态保持与历史底部位置；相册卡片/详情改名；时间线筛选前后的升降序；视频详情的码率/编码、故事板清晰度；单条和批量转码面板的全局码率记忆与错误提示。
+
+### 3.14 首次验收后的界面与故事板修订（2026-12-27）
+
+- 转码面板改用应用的深色主题变量，并显式设置输入框、原生下拉项和边框的颜色。
+- 故事板不再出现在左侧详细信息中，等待生成或失败的说明也不显示在那里；它只作为 `<video>` 播放前的 poster。前端改为按内容哈希缓存状态，异步完成后直接更新仍挂载的视频节点，覆盖“故事板先返回/视频节点后挂载”和快速切换两个竞争。
+- 新增离线 `itkit build-storyboards`：停止服务后扫描 ready/hidden 视频，只为缺少 `runtime/storyboards` 缓存的条目生成；不足一秒和回收站视频跳过，支持 `--json`。
+- 运行信息区只保留备份说明，删除 CPU/磁盘与关闭服务的重复解释。
+
+```text
+go test ./...      PASS（新增 itkit 离线生成缺失故事板、复用同步生成入口测试）
+go vet ./...       PASS
+npm run typecheck  PASS
+npm run build      PASS
+```
+
+隔离 API 流程再次验证了转码完成、故事板生成和系统信息；故事板生成后的图片仍由同一接口提供。界面颜色、详情侧栏消失、视频 poster 首次显示及切换一致性、精简后的运行信息文字等待真实浏览器人工确认。
+
+### 3.15 详情状态与手动码率单位修订（2026-12-27）
+
+- 详情侧栏不显示故事板图片，但恢复生成中/不可用说明；同时显示最近一次转码任务的状态和错误，运行期间轮询更新。
+- 视频节点出现时用 `MutationObserver` 再应用故事板 poster，解决直接点击进入时节点晚于状态响应挂载的问题；左右切换仍使用按哈希缓存。
+- 界面目标码率单位为 kbps，调用后端的预览和创建任务接口时统一乘 1000 转成 bit/s。例如输入 3000 会发送 3,000,000。
+
+```text
+go test ./...      PASS
+npm run typecheck  PASS
+npm run build      PASS
+```
+
+直接点击进入、左右切换、侧栏状态文案和转码面板实际配色仍需真实浏览器人工确认；代理未做浏览器验收。
+
 ## 4. 操作步骤
 
 ```bash

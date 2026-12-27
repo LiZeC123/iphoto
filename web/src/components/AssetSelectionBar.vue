@@ -8,6 +8,7 @@ import { errorMessage } from '@/api/settings'
 import { tagsApi } from '@/api/tags'
 import type { Album, Tag } from '@/api/types'
 import TagSelector from '@/components/TagSelector.vue'
+import TranscodeDialog from '@/components/TranscodeDialog.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -33,6 +34,7 @@ const albums = ref<Album[]>([])
 const targetAlbum = ref('')
 const batchTags = ref<string[]>([])
 const selectedTags = ref<Tag[]>([])
+const transcodeOpen = ref(false)
 
 let summaryTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -79,6 +81,13 @@ function failureSuffix(results: AssetOpResult[]): string {
   const failures = results.filter((item) => !item.ok)
   if (!failures.length) return ''
   return `，${failures.length} 张失败：${failures[0].error ?? '未知错误'}`
+}
+
+function onTranscodeCompleted(): void {
+  transcodeOpen.value = false
+  emit('notice', '转码批次已结束；图库已刷新。')
+  emit('reload')
+  emit('exit')
 }
 
 async function batchAddTags(): Promise<void> {
@@ -260,6 +269,13 @@ async function batchUnhide(): Promise<void> {
         导出
       </button>
       <button
+        class="btn btn-sm"
+        :disabled="busy || !selectedCount"
+        @click="transcodeOpen = true"
+      >
+        转码视频
+      </button>
+      <button
         v-if="hiddenMode"
         class="btn btn-sm"
         :disabled="busy || !selectedCount"
@@ -279,5 +295,13 @@ async function batchUnhide(): Promise<void> {
       </button>
       <button class="btn btn-sm" :disabled="!selectedCount" @click="emit('clear')">清空选择</button>
     </div>
+
+    <TranscodeDialog
+      v-if="isLibrary"
+      :open="transcodeOpen"
+      :hashes="[...selected]"
+      @close="transcodeOpen = false"
+      @completed="onTranscodeCompleted"
+    />
   </div>
 </template>

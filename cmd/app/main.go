@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"iphoto/internal/applock"
 	"iphoto/internal/config"
 	"iphoto/internal/httpapi"
 	"iphoto/internal/importer"
@@ -26,7 +27,9 @@ import (
 	"iphoto/internal/media"
 	"iphoto/internal/similar"
 	"iphoto/internal/store"
+	"iphoto/internal/storyboard"
 	"iphoto/internal/thumbs"
+	"iphoto/internal/transcode"
 	"iphoto/web"
 )
 
@@ -92,6 +95,9 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 	if err := paths.Ensure(); err != nil {
 		return fmt.Errorf("初始化目录: %w", err)
 	}
+	if err := maintenance.EnsureLibraryMarker(paths); err != nil {
+		slog.Warn("写入图库标识失败", "err", err)
+	}
 
 	logger, closeLog, err := logging.Setup(paths.LogFile, 10<<20)
 	if err != nil {
@@ -128,6 +134,14 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 	if !media.FFmpegAvailable() {
 		logger.Warn("未检测到 ffmpeg，视频缩略图将不可用（MP4 仍可导入与播放）")
 	}
+	dataLock, err := applock.Acquire(paths)
+	if err != nil {
+		if errors.Is(err, applock.ErrLocked) {
+			return fmt.Errorf("数据目录已被另一个 iphoto 或 itkit 实例占用: %w", err)
+		}
+		return fmt.Errorf("锁定数据目录: %w", err)
+	}
+	defer dataLock.Release()
 
 	st, err := store.Open(paths.DB)
 	if err != nil {
@@ -148,6 +162,9 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 
 	manager := importer.NewManager(st, paths, queue, logger)
 	similarManager := similar.NewManager(st, paths, logger)
+	transcodeManager := transcode.NewManager(st, paths, queue, logger)
+	transcodeManager.Start(queueCtx)
+	storyboardManager := storyboard.NewManager(st, paths, logger)
 
 	// 设置页的「关闭服务」通过该通道触发与信号一致的优雅退出路径。
 	shutdownCh := make(chan struct{})
@@ -165,6 +182,8 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 		Importer:   manager,
 		Similar:    similarManager,
 		Thumbs:     queue,
+		Transcode:  transcodeManager,
+		Storyboard: storyboardManager,
 		Shutdown:   requestShutdown,
 		HiddenMode: hiddenMode,
 	})
@@ -213,6 +232,7 @@ func run(noBrowser, noLocal, hiddenMode bool) error {
 			logger.Warn("相似图片检测未在 2 秒内结束，继续关闭")
 		}
 	}
+	transcodeManager.Stop()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

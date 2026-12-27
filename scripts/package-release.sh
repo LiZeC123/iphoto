@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# 构建并归档三平台发布包：iphoto、imeta、iphtool 与随包文档。
+# 构建并归档三平台发布包：iphoto、imeta、itkit 与随包文档。
 # 用法： make release VERSION=1.2.3
 #   或： bash scripts/package-release.sh 1.2.3
+# 不生成压缩包、直接输出各平台目录：
+#   make release-unpacked
+#   或： bash scripts/package-release.sh 1.2.3 --unpacked
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,12 +13,20 @@ cd "$ROOT"
 source scripts/env.sh
 
 VERSION="${1:-${VERSION:-dev}}"
+MODE="${2:-archive}"
+if [[ "$MODE" != "archive" && "$MODE" != "--unpacked" ]]; then
+  echo "未知输出模式: $MODE（只支持 --unpacked）" >&2
+  exit 2
+fi
 if [[ -z "$VERSION" ]]; then
   VERSION=dev
 fi
 
 DIST="$ROOT/dist"
 STAGE="$DIST/.stage"
+if [[ "$MODE" == "--unpacked" ]]; then
+  STAGE="$DIST"
+fi
 DOCS=(README.md LICENSE THIRD-PARTY-NOTICES.md logo.png)
 
 for file in "${DOCS[@]}"; do
@@ -34,7 +45,9 @@ done
 # dist 是生成目录：清掉旧版本，避免旧的裸二进制混进 Release 资产。
 rm -rf "$DIST"
 mkdir -p "$STAGE"
-trap 'rm -rf "$STAGE"' EXIT
+if [[ "$MODE" == "archive" ]]; then
+  trap 'rm -rf "$STAGE"' EXIT
+fi
 
 build_target() {
   local goos=$1
@@ -58,10 +71,10 @@ build_target() {
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
     go build -trimpath -o "$out/imeta$ext" ./cmd/imeta
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -o "$out/iphtool$ext" ./cmd/iphtool
+    go build -trimpath -o "$out/itkit$ext" ./cmd/itkit
 
   cp "${DOCS[@]}" "$out/"
-  chmod 0755 "$out/iphoto$ext" "$out/imeta$ext" "$out/iphtool$ext"
+  chmod 0755 "$out/iphoto$ext" "$out/imeta$ext" "$out/itkit$ext"
   chmod 0644 "$out/README.md" "$out/LICENSE" "$out/THIRD-PARTY-NOTICES.md" "$out/logo.png"
 
   # 固定随包文件的时间，避免每次构建只因文档拷贝时间不同而产生噪声。
@@ -82,11 +95,18 @@ package_zip() {
 }
 
 build_target darwin arm64 iphoto-darwin-arm64
-package_tar iphoto-darwin-arm64
 build_target linux amd64 iphoto-linux-amd64
-package_tar iphoto-linux-amd64
 build_target windows amd64 iphoto-windows-amd64
-package_zip iphoto-windows-amd64
 
-printf '\n发布包已生成到 %s：\n' "$DIST"
-ls -lh "$DIST"/*.tar.gz "$DIST"/*.zip
+if [[ "$MODE" == "--unpacked" ]]; then
+  printf '\n各平台可执行文件已生成到 %s（未打包压缩）：\n' "$DIST"
+  for label in iphoto-darwin-arm64 iphoto-linux-amd64 iphoto-windows-amd64; do
+    printf '  %s/\n' "$DIST/$label"
+  done
+else
+  package_tar iphoto-darwin-arm64
+  package_tar iphoto-linux-amd64
+  package_zip iphoto-windows-amd64
+  printf '\n发布包已生成到 %s：\n' "$DIST"
+  ls -lh "$DIST"/*.tar.gz "$DIST"/*.zip
+fi

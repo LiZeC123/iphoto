@@ -16,6 +16,7 @@ import (
 	"iphoto/internal/config"
 	"iphoto/internal/media"
 	"iphoto/internal/store"
+	"iphoto/internal/sysinfo"
 	"iphoto/internal/thumbs"
 	"iphoto/internal/timeparse"
 )
@@ -24,6 +25,13 @@ import (
 var ErrBusy = errors.New("已有导入任务在执行")
 
 const workerCount = 3
+
+const (
+	TransferCopy = "copy"
+	TransferMove = "move"
+)
+
+var ErrCrossDevice = errors.New("源文件与图库不在同一文件系统，请改用复制模式")
 
 // Manager 管理唯一活动导入批次。
 type Manager struct {
@@ -107,9 +115,24 @@ func NewManager(st *store.Store, paths config.Paths, q *thumbs.Queue, log *slog.
 // Start 校验目录、创建批次并异步执行扫描与导入。
 // tags 会在导入完成后统一加到本批次新增的图片上。
 func (m *Manager) Start(sourcePath string, tags []string) (int64, error) {
+	return m.StartWithTransfer(sourcePath, tags, TransferCopy)
+}
+
+// StartWithTransfer 启动本地目录导入。transfer 为 move 时只允许同文件系统重命名。
+func (m *Manager) StartWithTransfer(sourcePath string, tags []string, transfer string) (int64, error) {
+	transfer, err := normalizeTransfer(transfer)
+	if err != nil {
+		return 0, err
+	}
 	abs, err := filepath.Abs(sourcePath)
 	if err != nil {
 		return 0, err
+	}
+	if transfer == TransferMove && !sysinfo.SameFilesystem(abs, m.paths.Blobs) {
+		return 0, ErrCrossDevice
+	}
+	if transfer == TransferMove && (pathWithin(m.paths.Library, abs) || pathWithin(m.paths.Runtime, abs)) {
+		return 0, errors.New("移动导入的源目录不能位于图库或 runtime 内")
 	}
 	info, err := os.Stat(abs)
 	if err != nil || !info.IsDir() {
@@ -128,7 +151,7 @@ func (m *Manager) Start(sourcePath string, tags []string) (int64, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &run{startedAt: time.Now(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		status: "running", source: "local", tags: cleanTags(tags)}
+		status: "running", source: "local", tags: cleanTags(tags), transfer: transfer}
 	batch, err := m.store.CreateBatch(ctx, abs, r.startedAt.Format(store.TimeLayout))
 	if err != nil {
 		cancel()
@@ -141,6 +164,29 @@ func (m *Manager) Start(sourcePath string, tags []string) (int64, error) {
 
 	go m.execute(r, abs)
 	return r.id, nil
+}
+
+func normalizeTransfer(transfer string) (string, error) {
+	if transfer == "" {
+		return TransferCopy, nil
+	}
+	if transfer != TransferCopy && transfer != TransferMove {
+		return "", fmt.Errorf("未知导入传输模式: %s", transfer)
+	}
+	return transfer, nil
+}
+
+func pathWithin(parent, child string) bool {
+	p, err1 := filepath.Abs(parent)
+	c, err2 := filepath.Abs(child)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(p, c)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
 // ActiveBatchID 返回当前活动批次，没有则 0。
@@ -404,8 +450,26 @@ func (m *Manager) process(r *run, source string, rules []timeparse.Rule) {
 
 	m.ingest(r, source, name, hash, size, assetMeta{ModTime: stat.ModTime()}, dupKeepPending,
 		func(relPath string) (int64, error) {
-			return CopyBlob(m.paths.Blobs, relPath, source)
+			return m.commitLocal(r, source, relPath)
 		}, rules)
+}
+
+func (m *Manager) commitLocal(r *run, source, relPath string) (int64, error) {
+	if r.transfer != TransferMove {
+		return CopyBlob(m.paths.Blobs, relPath, source)
+	}
+	target := m.paths.BlobPath(relPath)
+	if !sysinfo.SameFilesystem(source, filepath.Dir(target)) {
+		return 0, ErrCrossDevice
+	}
+	if err := os.Rename(source, target); err != nil {
+		return 0, fmt.Errorf("移动源文件到图库失败；若源与图库不在同一文件系统请改用复制模式: %w", err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
 }
 
 // ingest 是本地扫描与手机同步共用的入库流程：
@@ -459,6 +523,25 @@ func (m *Manager) ingest(r *run, source, name, hash string, size int64, meta ass
 	m.dedupeMu.Unlock()
 
 	if err := m.finishAsset(r, name, hash, size, relPath, meta, commit, rules); err != nil {
+		if r.transfer == TransferMove {
+			// 源文件已经重命名进库，但后续探测/写库没完成：先恢复唯一的外部源文件，
+			// 恢复失败时保留目标，不能把仍可由操作上下文找回的文件删掉。
+			targetAbs := m.paths.BlobPath(relPath)
+			if _, statErr := os.Stat(targetAbs); statErr != nil {
+				if dbErr := m.store.DeleteAssetRow(context.Background(), hash); dbErr != nil {
+					m.log.Error("回滚移动导入记录失败", "hash", hash, "err", dbErr)
+				}
+				return m.recordResult(r, source, hash, "failed", err.Error())
+			}
+			if restoreErr := os.Rename(targetAbs, source); restoreErr == nil {
+				_ = m.store.DeleteAssetRow(context.Background(), hash)
+				return m.recordResult(r, source, hash, "failed", err.Error())
+			} else {
+				m.log.Error("恢复移动源文件失败", "source", source, "target", relPath, "err", restoreErr)
+				return m.recordResult(r, source, hash, "failed",
+					err.Error()+"；源文件未能退回，库内保留 importing 记录待启动修复")
+			}
+		}
 		// 回滚半成品：删除物理文件与 importing 记录。
 		if rmErr := os.Remove(m.paths.BlobPath(relPath)); rmErr != nil && !os.IsNotExist(rmErr) {
 			m.log.Warn("回滚半成品文件失败", "path", relPath, "err", rmErr)
@@ -691,6 +774,7 @@ type run struct {
 	unchanged  int64
 	checkpoint int64
 	mode       string
+	transfer   string
 }
 
 func (r *run) tagList() []string {

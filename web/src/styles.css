@@ -519,10 +519,6 @@ body {
   width: 230px;
 }
 
-.import-tag-label {
-  margin-top: 14px;
-}
-
 .sidebar-tags {
   flex: 1;
   min-height: 0;
@@ -699,32 +695,6 @@ body {
 .sidebar-scrim,
 .mobile-panel-toggle {
   display: none;
-}
-
-.import-modes {
-  display: inline-flex;
-  gap: 4px;
-  margin-bottom: 16px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-elevated);
-}
-
-.import-mode {
-  min-height: 36px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-dim);
-  font: inherit;
-  cursor: pointer;
-}
-
-.import-mode.active {
-  background: rgba(76, 141, 255, 0.18);
-  color: var(--accent);
 }
 
 .album-preview-list,
@@ -1084,17 +1054,6 @@ body {
 
   .stat-row .current {
     max-width: 100%;
-  }
-
-  .import-modes {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    margin-bottom: 12px;
-  }
-
-  .import-mode {
-    min-height: 44px;
-    padding: 0 8px;
   }
 
   .album-preview-row,

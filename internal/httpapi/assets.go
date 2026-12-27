@@ -89,7 +89,8 @@ func isTrue(raw string) bool {
 
 type assetDetail struct {
 	store.Asset
-	Tags []string `json:"tags"`
+	Tags  []string             `json:"tags"`
+	Video *store.VideoMetadata `json:"video,omitempty"`
 }
 
 func (h *handler) getAsset(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +112,14 @@ func (h *handler) getAsset(w http.ResponseWriter, r *http.Request) {
 	for _, tag := range tags {
 		names = append(names, tag.Name)
 	}
-	h.ok(w, assetDetail{Asset: a, Tags: names})
+	detail := assetDetail{Asset: a, Tags: names}
+	if meta, metaErr := h.opts.Store.GetVideoMetadata(r.Context(), hash); metaErr == nil {
+		detail.Video = &meta
+	} else if !errors.Is(metaErr, sql.ErrNoRows) {
+		h.fail(w, http.StatusInternalServerError, metaErr.Error())
+		return
+	}
+	h.ok(w, detail)
 }
 
 func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {

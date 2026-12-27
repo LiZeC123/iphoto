@@ -9,11 +9,11 @@ export interface ResolveResult {
 
 export const importApi = {
   scan: (path: string) => api.post<ImportScan>('/import/scan', { path }),
-  start: (path: string, tags: string[] = []) =>
-    api.post<{ batch_id: number }>('/import/start', { path, tags }),
+  start: (path: string, tags: string[] = [], transferMode: 'copy' | 'move' = 'copy') =>
+    api.post<{ batch_id: number }>('/import/start', { path, tags, transfer_mode: transferMode }),
   scanAlbums: (path: string) => api.post<AlbumDirectoryScan>('/import/albums/scan', { path }),
-  startAlbums: (path: string, tags: string[] = []) =>
-    api.post<{ batch_id: number }>('/import/albums/start', { path, tags }),
+  startAlbums: (path: string, tags: string[] = [], transferMode: 'copy' | 'move' = 'copy') =>
+    api.post<{ batch_id: number }>('/import/albums/start', { path, tags, transfer_mode: transferMode }),
   active: () => api.get<{ batch_id: number }>('/import/active'),
   progress: (batchId: number) => api.get<ImportProgress>(`/import/${batchId}/progress`),
   cancel: (batchId: number) =>

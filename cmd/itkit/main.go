@@ -1,4 +1,4 @@
-// Command iphtool 对已有 iphoto 数据目录执行低频维护操作。
+// Command itkit 对已有 iphoto 数据目录执行低频维护操作。
 //
 // 默认只预览，不修改数据库或文件。执行清理前会在终端列出候选并询问是否确认；
 // 只有输入大写 Y 才继续，其它输入都终止。
@@ -16,10 +16,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"iphoto/internal/applock"
 	"iphoto/internal/backup"
 	"iphoto/internal/config"
 	"iphoto/internal/maintenance"
@@ -51,6 +53,14 @@ type derivedOutput struct {
 	Result    *maintenance.DerivedCleanupReport `json:"result,omitempty"`
 }
 
+type verifyOutput struct {
+	Plan      maintenance.RepairPlan    `json:"plan"`
+	Applied   bool                      `json:"applied"`
+	Cancelled bool                      `json:"cancelled,omitempty"`
+	Snapshot  string                    `json:"snapshot,omitempty"`
+	Result    *maintenance.RepairResult `json:"result,omitempty"`
+}
+
 // serviceRunning 可在测试中替换，避免测试依赖本机是否恰好启动了 iphoto。
 var serviceRunning = probeIPhotoService
 
@@ -60,16 +70,18 @@ func main() {
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var opt globalOptions
-	global := flag.NewFlagSet("iphtool", flag.ContinueOnError)
+	global := flag.NewFlagSet("itkit", flag.ContinueOnError)
 	global.SetOutput(stderr)
 	global.StringVar(&opt.baseDir, "base-dir", "", "iphoto 数据基准目录（默认取可执行文件旁或 IPHOTO_BASE_DIR）")
 	global.BoolVar(&opt.asJSON, "json", false, "以 JSON 输出最终报告")
 	global.Usage = func() {
-		fmt.Fprintln(stderr, "用法: iphtool [全局选项] <命令> [命令选项]")
+		fmt.Fprintln(stderr, "用法: itkit [全局选项] <命令> [命令选项]")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "命令:")
 		fmt.Fprintln(stderr, "  clean-history   清理终态导入历史（先预览，再确认）")
 		fmt.Fprintln(stderr, "  clean-derived   清理没有资产记录的缩略图/预览图（先预览，再确认）")
+		fmt.Fprintln(stderr, "  verify          检查缺失/不一致/孤儿，列出计划并确认后修复")
+		fmt.Fprintln(stderr, "  build-storyboards 离线为还没有故事板的在库视频生成故事板")
 		fmt.Fprintln(stderr, "  backup          将 library 增量复制到另一位置（先停止 iphoto）")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "全局选项:")
@@ -93,6 +105,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "解析数据目录失败:", err)
 		return exitFailure
 	}
+	dataLock, err := applock.Acquire(paths)
+	if err != nil {
+		if errors.Is(err, applock.ErrLocked) {
+			fmt.Fprintln(stderr, "数据目录正在被 iphoto 或另一个 itkit 使用，请先关闭服务。")
+		} else {
+			fmt.Fprintln(stderr, "锁定数据目录失败:", err)
+		}
+		return exitFailure
+	}
+	defer dataLock.Release()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -102,6 +124,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCleanHistory(ctx, paths, opt, commandArgs, stdin, stdout, stderr)
 	case "clean-derived":
 		return runCleanDerived(ctx, paths, opt, commandArgs, stdin, stdout, stderr)
+	case "verify":
+		return runVerify(ctx, paths, opt, commandArgs, stdin, stdout, stderr)
+	case "build-storyboards":
+		return runBuildStoryboards(ctx, paths, opt, commandArgs, stdout, stderr)
 	case "backup":
 		return runBackup(ctx, paths, opt, commandArgs, stdout, stderr)
 	default:
@@ -115,11 +141,11 @@ func runBackup(
 	ctx context.Context, paths config.Paths, opt globalOptions, args []string,
 	stdout, stderr io.Writer,
 ) int {
-	command := flag.NewFlagSet("iphtool backup", flag.ContinueOnError)
+	command := flag.NewFlagSet("itkit backup", flag.ContinueOnError)
 	command.SetOutput(stderr)
 	target := command.String("target", "", "目标机器上的 library 目录")
 	command.Usage = func() {
-		fmt.Fprintln(stderr, "用法: iphtool [全局选项] backup --target DIR")
+		fmt.Fprintln(stderr, "用法: itkit [全局选项] backup --target DIR")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "将本地 library/ 增量复制到 DIR（DIR 本身是目标 library 目录）。")
 		fmt.Fprintln(stderr, "DIR 中应有或将被写入 library.sqlite 与 blobs/；不会备份 runtime/。")
@@ -147,7 +173,15 @@ func runBackup(
 		return exitUsage
 	}
 
-	report, err := backup.Sync(ctx, paths, *target)
+	var progress backup.ProgressFunc
+	showProgress := !opt.asJSON && writerIsTerminal(stderr)
+	if showProgress {
+		progress = func(p backup.Progress) { renderBackupProgress(stderr, p) }
+	}
+	report, err := backup.SyncWithProgress(ctx, paths, *target, progress)
+	if showProgress {
+		fmt.Fprintln(stderr)
+	}
 	for _, warning := range report.Warnings {
 		if warning.Path != "" {
 			fmt.Fprintf(stderr, "警告: %s: %s\n", warning.Path, warning.Message)
@@ -179,6 +213,227 @@ func runBackup(
 	return exitOK
 }
 
+func writerIsTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func renderBackupProgress(w io.Writer, p backup.Progress) {
+	if p.BytesTotal <= 0 {
+		fmt.Fprint(w, "\r\x1b[2K准备中：没有待复制的新原图…")
+		return
+	}
+	ratio := float64(p.BytesDone) / float64(p.BytesTotal)
+	if ratio > 1 {
+		ratio = 1
+	}
+	const width = 28
+	filled := int(ratio * width)
+	bar := strings.Repeat("#", filled) + strings.Repeat("-", width-filled)
+	phase := "复制"
+	if p.Phase == "database" {
+		phase = "切换数据库"
+	}
+	fmt.Fprintf(w, "\r\x1b[2K%s [%s] %5.1f%%  %s / %s",
+		phase, bar, ratio*100, formatBytes(p.BytesDone), formatBytes(p.BytesTotal))
+}
+
+func formatBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1<<20 {
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	}
+	if n < 1<<30 {
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%.2f GiB", float64(n)/(1<<30))
+}
+
+func runVerify(
+	ctx context.Context, paths config.Paths, opt globalOptions, args []string,
+	stdin io.Reader, stdout, stderr io.Writer,
+) int {
+	command := flag.NewFlagSet("itkit verify", flag.ContinueOnError)
+	command.SetOutput(stderr)
+	deep := command.Bool("deep", false, "额外重算完整 SHA-256 并核对全部技术元数据")
+	dryRun := command.Bool("dry-run", false, "只列出计划，不修改")
+	command.Usage = func() {
+		fmt.Fprintln(stderr, "用法: itkit [全局选项] verify [--deep] [--dry-run]")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "列出缺失文件、技术元数据不一致、内容变化和孤儿文件。")
+		fmt.Fprintln(stderr, "只有终端中输入大写 Y 并确认后才执行；--json 和非终端输入只生成报告。")
+		fmt.Fprintln(stderr)
+		command.PrintDefaults()
+	}
+	if err := command.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	if command.NArg() != 0 {
+		command.Usage()
+		return exitUsage
+	}
+	if serviceRunning(ctx) {
+		fmt.Fprintln(stderr, "iphoto 服务仍在运行，请先关闭服务再执行完整性检查和修复。")
+		return exitUsage
+	}
+	st, err := openChecked(paths, true)
+	if err != nil {
+		fmt.Fprintln(stderr, "打开数据库失败:", err)
+		return exitFailure
+	}
+	plan, err := maintenance.PlanIntegrity(ctx, st, paths, *deep)
+	st.Close()
+	if err != nil {
+		fmt.Fprintln(stderr, "完整性检查失败:", err)
+		return exitFailure
+	}
+	if opt.asJSON || *dryRun || !stdinIsTerminal(stdin) {
+		if opt.asJSON {
+			if err := writeJSON(stdout, verifyOutput{Plan: plan}); err != nil {
+				fmt.Fprintln(stderr, "输出失败:", err)
+				return exitFailure
+			}
+		} else {
+			printVerifyPlan(stdout, plan)
+			if len(plan.Actions) > 0 {
+				fmt.Fprintln(stdout, "\n当前为只读预览；在可交互终端运行 itkit verify 并确认后才会执行。")
+			}
+		}
+		return exitOK
+	}
+	printVerifyPlan(stdout, plan)
+	if len(plan.Actions) == 0 {
+		return exitOK
+	}
+	if !confirmVerify(stdin, stderr) {
+		fmt.Fprintln(stdout, "已取消，未修改任何数据。")
+		return exitOK
+	}
+	if serviceRunning(ctx) {
+		fmt.Fprintln(stderr, "iphoto 服务仍在运行，请先关闭服务再执行修复。")
+		return exitUsage
+	}
+
+	snapshot, err := writeSnapshot(ctx, paths)
+	if err != nil {
+		fmt.Fprintln(stderr, "保存数据库快照失败，未执行修复:", err)
+		return exitFailure
+	}
+	fmt.Fprintln(stdout, "数据库快照：", snapshot)
+	writeStore, err := openChecked(paths, false)
+	if err != nil {
+		fmt.Fprintln(stderr, "重新打开数据库失败:", err)
+		return exitFailure
+	}
+	result := maintenance.ApplyIntegrity(ctx, writeStore, paths, plan)
+	writeStore.Close()
+	printVerifyResult(stdout, result, snapshot)
+	if len(result.Failed) > 0 {
+		return exitFailure
+	}
+	return exitOK
+}
+
+func stdinIsTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func printVerifyPlan(w io.Writer, plan maintenance.RepairPlan) {
+	fmt.Fprintf(w, "完整性检查完成：检查 %d 条，重算哈希 %d 条，发现 %d 项可执行变更，%d 项冲突（耗时 %d ms）。\n",
+		plan.Checked, plan.Hashed, len(plan.Actions), len(plan.Conflicts), plan.DurationMS)
+	for _, a := range plan.Actions {
+		name := a.OriginalName
+		if name == "" {
+			name = filepath.Base(a.RelPath)
+		}
+		fmt.Fprintf(w, "\n[%s] %s\n  路径：%s\n  %s\n", repairKindName(a.Kind), name, a.RelPath, a.Detail)
+	}
+	for _, c := range plan.Conflicts {
+		fmt.Fprintln(w, "冲突：", c)
+	}
+}
+
+func repairKindName(kind string) string {
+	switch kind {
+	case maintenance.RepairDeleteMissing:
+		return "删除缺失记录"
+	case maintenance.RepairUpdateTechnical:
+		return "更新技术信息"
+	case maintenance.RepairReplaceContent:
+		return "替换内容并继承关联"
+	case maintenance.RepairImportOrphan:
+		return "登记孤儿文件"
+	default:
+		return kind
+	}
+}
+
+func confirmVerify(stdin io.Reader, out io.Writer) bool {
+	fmt.Fprint(out, "\n输入大写 Y 并回车确认执行以上全部修复；其他任意输入都将取消: ")
+	line, _ := bufio.NewReader(stdin).ReadString('\n')
+	return strings.TrimSpace(line) == "Y"
+}
+
+func printVerifyResult(w io.Writer, result maintenance.RepairResult, snapshot string) {
+	fmt.Fprintf(w, "修复完成：成功 %d 项，跳过 %d 项，失败 %d 项。\n", result.Applied, len(result.Skipped), len(result.Failed))
+	for _, s := range result.Skipped {
+		fmt.Fprintln(w, "跳过：", s)
+	}
+	for _, f := range result.Failed {
+		fmt.Fprintln(w, "失败：", f)
+	}
+	fmt.Fprintln(w, "数据库快照：", snapshot)
+}
+
+func writeSnapshot(ctx context.Context, paths config.Paths) (string, error) {
+	st, err := openChecked(paths, false)
+	if err != nil {
+		return "", err
+	}
+	if err := st.CheckpointWAL(ctx); err != nil {
+		st.Close()
+		return "", err
+	}
+	st.Close()
+	dir := filepath.Join(paths.Runtime, "maintenance-backups")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	name := "library-" + time.Now().Format("20060102-150405.000000000") + ".sqlite"
+	dstPath := filepath.Join(dir, name)
+	src, err := os.Open(paths.DB)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return "", err
+	}
+	if err := dst.Close(); err != nil {
+		return "", err
+	}
+	return dstPath, nil
+}
+
 func resolvePaths(baseDir string) (config.Paths, error) {
 	if baseDir != "" {
 		return config.LoadFromBase(baseDir)
@@ -200,7 +455,7 @@ func openChecked(paths config.Paths, readOnly bool) (*store.Store, error) {
 	if version != latest {
 		st.Close()
 		return nil, fmt.Errorf(
-			"数据库 schema 版本为 %d，当前 iphtool 需要 %d；请先启动当前版本 iphoto 完成迁移",
+			"数据库 schema 版本为 %d，当前 itkit 需要 %d；请先启动当前版本 iphoto 完成迁移",
 			version, latest)
 	}
 	return st, nil
@@ -210,11 +465,11 @@ func runCleanHistory(
 	ctx context.Context, paths config.Paths, opt globalOptions, args []string,
 	stdin io.Reader, stdout, stderr io.Writer,
 ) int {
-	command := flag.NewFlagSet("iphtool clean-history", flag.ContinueOnError)
+	command := flag.NewFlagSet("itkit clean-history", flag.ContinueOnError)
 	command.SetOutput(stderr)
 	olderThan := command.String("older-than", "", "只选择开始时间早于该时长的终态批次（如 30d 或 720h）")
 	command.Usage = func() {
-		fmt.Fprintln(stderr, "用法: iphtool [全局选项] clean-history [选项]")
+		fmt.Fprintln(stderr, "用法: itkit [全局选项] clean-history [选项]")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "先列出可清理的终态导入批次，确认后删除批次及 import_items/import_album_groups。")
 		fmt.Fprintln(stderr, "running 批次、资产、相册和手机同步账本不会被删除。")
@@ -316,10 +571,10 @@ func runCleanDerived(
 	ctx context.Context, paths config.Paths, opt globalOptions, args []string,
 	stdin io.Reader, stdout, stderr io.Writer,
 ) int {
-	command := flag.NewFlagSet("iphtool clean-derived", flag.ContinueOnError)
+	command := flag.NewFlagSet("itkit clean-derived", flag.ContinueOnError)
 	command.SetOutput(stderr)
 	command.Usage = func() {
-		fmt.Fprintln(stderr, "用法: iphtool [全局选项] clean-derived")
+		fmt.Fprintln(stderr, "用法: itkit [全局选项] clean-derived")
 		fmt.Fprintln(stderr)
 		fmt.Fprintln(stderr, "先列出没有对应资产记录的缩略图/预览图，确认后只删除这些派生缓存文件。")
 		fmt.Fprintln(stderr)

@@ -16,10 +16,10 @@ LDFLAGS_WIN   := $(LDFLAGS) -H=windowsgui
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env deps web-install web-build typecheck build run dev-backend dev-web test vet fmt verify release imeta iphtool clean clean-cache
+.PHONY: help env deps web-install web-build typecheck build run dev-backend dev-web test vet fmt verify release release-unpacked imeta itkit clean clean-cache
 
 help: ## 列出可用目标
-	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 env: ## 打印本项目使用的工具链缓存路径
 	@IPHOTO_ENV_VERBOSE=1 bash -c 'source scripts/env.sh'
@@ -66,11 +66,14 @@ verify: ## 一键验证开发环境（构建 + 启动 + 健康检查）
 imeta: ## 构建图片元数据查看工具到 bin/imeta
 	$(ENV) && go build -trimpath -o bin/imeta ./cmd/imeta
 
-iphtool: ## 构建本地维护工具到 bin/iphtool
-	$(ENV) && go build -trimpath -o bin/iphtool ./cmd/iphtool
+itkit: ## 构建本地维护工具到 bin/itkit
+	$(ENV) && go build -trimpath -o bin/itkit ./cmd/itkit
 
 release: web-build ## 构建并归档三平台发布包到 dist/（VERSION 可指定）
 	$(ENV) && bash scripts/package-release.sh "$(VERSION)"
+
+release-unpacked: web-build ## 构建三平台可执行文件到 dist/<平台-架构>/，不生成压缩包
+	$(ENV) && bash scripts/package-release.sh "$(VERSION)" --unpacked
 
 win: web-build ## 构建 Windows 平台单二进制到 dist/
 	$(ENV) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS_WIN)" -o dist/iphoto-windows-amd64.exe ./cmd/app

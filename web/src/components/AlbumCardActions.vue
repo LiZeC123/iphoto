@@ -11,6 +11,7 @@ defineProps<{
 defineEmits<{
   favorite: []
   'toggle-menu': []
+  rename: []
   delete: []
 }>()
 </script>
@@ -43,6 +44,15 @@ defineEmits<{
       <button
         type="button"
         role="menuitem"
+        :disabled="deleteBusy"
+        @click.stop="$emit('rename')"
+      >
+        重命名相册
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="danger"
         :disabled="deleteBusy"
         @click.stop="$emit('delete')"
       >
@@ -118,13 +128,21 @@ defineEmits<{
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--bad);
+  color: var(--text);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
 .album-card-menu button:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.album-card-menu .danger {
+  color: var(--bad);
+}
+
+.album-card-menu .danger:hover {
   background: rgba(224, 90, 90, 0.1);
 }
 

@@ -69,6 +69,18 @@ type copiedFile struct {
 	hash  string
 }
 
+// Progress 是增量复制阶段的机器无关进度。BytesDone/BytesTotal 指原图内容字节，
+// 不把跳过的文件和数据库替换计入已复制字节。
+type Progress struct {
+	Phase      string
+	FilesTotal int
+	FilesDone  int
+	BytesTotal int64
+	BytesDone  int64
+}
+
+type ProgressFunc func(Progress)
+
 // sourceFileError 表示问题在读取源文件这一侧（缺失、不是普通文件或读取失败）。
 // 调用方将其记为警告；目标写入失败则是必须中止备份的操作错误。
 type sourceFileError struct {
@@ -81,6 +93,11 @@ func (e *sourceFileError) Unwrap() error { return e.err }
 // Sync 把 paths.Library 增量复制到 target。target 指向目标机器上的 library
 // 目录本身。调用方必须已停止 iphoto，并保证目标只由备份写入。
 func Sync(ctx context.Context, paths config.Paths, target string) (Report, error) {
+	return SyncWithProgress(ctx, paths, target, nil)
+}
+
+// SyncWithProgress 与 Sync 相同，并在开始及每复制一批字节后报告进度。
+func SyncWithProgress(ctx context.Context, paths config.Paths, target string, progress ProgressFunc) (Report, error) {
 	report := Report{Target: target}
 	targetPath, err := validateTargetPath(paths, target)
 	if err != nil {
@@ -168,6 +185,19 @@ func Sync(ctx context.Context, paths config.Paths, target string) (Report, error
 		return report, fmt.Errorf("读取源数据库: %w", err)
 	}
 
+	bytesTotal := int64(0)
+	for _, item := range desired {
+		if old, ok := oldByPath[item.relPath]; !ok || old.hash != item.hash {
+			if _, skipped := oldByPath[item.relPath]; !skipped {
+				bytesTotal += item.size
+			}
+		}
+	}
+	bytesDone := int64(0)
+	filesDone := 0
+	if progress != nil {
+		progress(Progress{Phase: "copy", FilesTotal: report.FilesTotal, BytesTotal: bytesTotal})
+	}
 	for _, item := range desired {
 		if err := ctx.Err(); err != nil {
 			return report, err
@@ -177,15 +207,23 @@ func Sync(ctx context.Context, paths config.Paths, target string) (Report, error
 			// 与相同 hash 已经足够；源库中大小记录的修正不应触发文件重传。
 			if old.hash == item.hash {
 				report.FilesSkipped++
+				filesDone++
 				continue
 			}
 			return report, fmt.Errorf("目标旧数据库在路径 %q 引用了另一份内容，不能在该数据库仍有效时覆盖它",
 				item.relPath)
 		}
-		copied, err := installFileAt(
+		copied, err := installFileAtProgress(
 			paths.BlobPath(item.relPath),
 			filepath.Join(targetPath, blobsName, filepath.FromSlash(item.relPath)),
 			item.hash, item.size, false,
+			func(n int64) {
+				bytesDone += n
+				if progress != nil {
+					progress(Progress{Phase: "copy", FilesTotal: report.FilesTotal, FilesDone: filesDone,
+						BytesTotal: bytesTotal, BytesDone: bytesDone})
+				}
+			},
 		)
 		if err != nil {
 			var sourceErr *sourceFileError
@@ -193,12 +231,14 @@ func Sync(ctx context.Context, paths config.Paths, target string) (Report, error
 				report.FilesUnavailable++
 				report.addWarning(item.relPath, "源原图未复制: "+sourceErr.Error())
 				nextIncomplete[item.relPath] = struct{}{}
+				filesDone++
 				continue
 			}
 			return report, fmt.Errorf("复制原图 %s: %w", item.relPath, err)
 		}
 		report.FilesCopied++
 		report.BytesCopied += copied.bytes
+		filesDone++
 		delete(nextIncomplete, item.relPath)
 		if copied.bytes != item.size {
 			report.addWarning(item.relPath, fmt.Sprintf(
@@ -218,6 +258,10 @@ func Sync(ctx context.Context, paths config.Paths, target string) (Report, error
 		return report, fmt.Errorf("写入备份告警清单: %w", err)
 	}
 	if !oldDBExists || oldDBHash != sourceDBHash {
+		if progress != nil {
+			progress(Progress{Phase: "database", FilesTotal: report.FilesTotal, FilesDone: filesDone,
+				BytesTotal: bytesTotal, BytesDone: bytesDone})
+		}
 		if err := installDatabase(targetPath, paths.DB, sourceDBHash); err != nil {
 			return report, fmt.Errorf("写入目标数据库: %w", err)
 		}
@@ -352,7 +396,7 @@ func writeIncompleteTarget(target string, paths map[string]struct{}) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(target, ".iphtool-incomplete-*")
+	tmp, err := os.CreateTemp(target, ".itkit-incomplete-*")
 	if err != nil {
 		return err
 	}
@@ -466,6 +510,12 @@ func validateRelPath(raw string) (string, error) {
 func installFileAt(
 	srcPath, finalPath, expectedHash string, expectedSize int64, strict bool,
 ) (copiedFile, error) {
+	return installFileAtProgress(srcPath, finalPath, expectedHash, expectedSize, strict, nil)
+}
+
+func installFileAtProgress(
+	srcPath, finalPath, expectedHash string, expectedSize int64, strict bool, progress func(int64),
+) (copiedFile, error) {
 	var zero copiedFile
 	src, err := os.Open(srcPath)
 	if err != nil {
@@ -485,7 +535,7 @@ func installFileAt(
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return zero, err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(finalPath), ".iphtool-part-*")
+	tmp, err := os.CreateTemp(filepath.Dir(finalPath), ".itkit-part-*")
 	if err != nil {
 		return zero, err
 	}
@@ -513,6 +563,9 @@ func installFileAt(
 			if _, writeErr := tmp.Write(buf[:read]); writeErr != nil {
 				tmp.Close()
 				return zero, writeErr
+			}
+			if progress != nil {
+				progress(int64(read))
 			}
 		}
 		if readErr == io.EOF {

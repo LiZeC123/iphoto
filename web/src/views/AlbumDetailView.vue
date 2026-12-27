@@ -6,6 +6,7 @@ import { albumsApi } from '@/api/albums'
 import { assetsApi } from '@/api/assets'
 import { errorMessage } from '@/api/settings'
 import type { Album, Asset, MonthCount } from '@/api/types'
+import AlbumRenameDialog from '@/components/AlbumRenameDialog.vue'
 import AssetGrid from '@/components/AssetGrid.vue'
 import PageShell from '@/components/PageShell.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
@@ -32,6 +33,7 @@ const selected = ref(new Set<string>())
 const viewerOpen = ref(false)
 const viewerIndex = ref(0)
 const favoriteBusy = ref(false)
+const renameOpen = ref(false)
 
 const pickerOpen = ref(false)
 const pickerLoading = ref(false)
@@ -229,9 +231,19 @@ async function toggleFavorite(): Promise<void> {
   }
 }
 
+function onRenamed(updated: Album): void {
+  // 只更新详情标题与列表快照，不重拉成员，也不重置滚动位置。
+  album.value = updated
+  patchAlbumListSnapshot(updated)
+  renameOpen.value = false
+  notice.value = `已重命名为「${updated.name}」`
+  error.value = ''
+}
+
 watch(albumId, () => {
   exitSelection()
   month.value = ''
+  renameOpen.value = false
   void Promise.all([load(), loadMonths()])
 })
 
@@ -256,6 +268,9 @@ onMounted(() => {
       >
         <span aria-hidden="true">{{ album.favorite ? '♥' : '♡' }}</span>
         {{ album.favorite ? '已收藏' : '收藏' }}
+      </button>
+      <button v-if="album" class="btn btn-sm" type="button" @click="renameOpen = true">
+        重命名
       </button>
       <template v-if="!isSmart">
         <button class="btn btn-sm" @click="openPicker">添加图片</button>
@@ -329,6 +344,14 @@ onMounted(() => {
       @close="viewerOpen = false"
       @updated="load()"
       @deleted="onViewerDeleted"
+      @changed="load()"
+    />
+
+    <AlbumRenameDialog
+      v-if="renameOpen && album"
+      :album="album"
+      @close="renameOpen = false"
+      @renamed="onRenamed"
     />
 
     <Teleport to="body">

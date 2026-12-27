@@ -21,8 +21,8 @@ func TestOpenMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if version != 6 {
-		t.Fatalf("user_version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("user_version = %d, want 7", version)
 	}
 
 	var tables int
@@ -210,8 +210,8 @@ func TestMigrateFromV1ToV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("升级后 user_version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("升级后 user_version = %d, want 7", version)
 	}
 	var table int
 	if err := upgraded.DB().QueryRow(
@@ -274,7 +274,7 @@ func TestMigrateFromV2ToV3(t *testing.T) {
 	}
 	defer upgraded.Close()
 
-	if v, err := upgraded.SchemaVersion(); err != nil || v != 6 {
+	if v, err := upgraded.SchemaVersion(); err != nil || v != 7 {
 		t.Fatalf("升级后 user_version = %d, %v", v, err)
 	}
 	var tables int

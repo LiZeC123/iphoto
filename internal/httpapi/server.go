@@ -18,19 +18,23 @@ import (
 	"iphoto/internal/media"
 	"iphoto/internal/similar"
 	"iphoto/internal/store"
+	"iphoto/internal/storyboard"
 	"iphoto/internal/thumbs"
+	"iphoto/internal/transcode"
 )
 
 // Options 汇总路由依赖。
 type Options struct {
-	Store    *store.Store
-	Paths    config.Paths
-	Web      fs.FS
-	Version  string
-	Logger   *slog.Logger
-	Importer *importer.Manager
-	Similar  *similar.Manager
-	Thumbs   *thumbs.Queue
+	Store      *store.Store
+	Paths      config.Paths
+	Web        fs.FS
+	Version    string
+	Logger     *slog.Logger
+	Importer   *importer.Manager
+	Similar    *similar.Manager
+	Thumbs     *thumbs.Queue
+	Transcode  *transcode.Manager
+	Storyboard *storyboard.Manager
 	// HiddenMode 来自启动参数 --profile=vault；只影响 health 下发给前端的 UI 开关。
 	HiddenMode bool
 	// Shutdown 由 main 注入，用于设置页的「关闭服务」按钮触发优雅退出。
@@ -51,7 +55,6 @@ func New(opts Options) http.Handler {
 
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.HandleFunc("GET /api/settings", h.getSettings)
-	mux.HandleFunc("POST /api/settings/verify", h.verifyLibrary)
 	mux.HandleFunc("PUT /api/settings", h.putSettings)
 	mux.HandleFunc("POST /api/shutdown", h.shutdown)
 
@@ -68,6 +71,8 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/assets/{hash}/thumb", h.assetThumb)
 	mux.HandleFunc("GET /api/assets/{hash}/preview", h.assetPreview)
 	mux.HandleFunc("GET /api/assets/{hash}/metadata", h.assetMetadata)
+	mux.HandleFunc("GET /api/assets/{hash}/storyboard", h.getStoryboard)
+	mux.HandleFunc("GET /api/assets/{hash}/storyboard/image", h.storyboardImage)
 
 	mux.HandleFunc("GET /api/assets/{hash}/tags", h.assetTags)
 
@@ -133,6 +138,14 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("POST /api/import/{batch}/duplicates/resolve", h.resolveDuplicates)
 	mux.HandleFunc("GET /api/import/{batch}/report.csv", h.importReport)
 	mux.HandleFunc("POST /api/import/{batch}/cleanup", h.cleanupImport)
+
+	mux.HandleFunc("GET /api/system/info", h.systemInfo)
+	mux.HandleFunc("GET /api/transcode/capabilities", h.transcodeCapabilities)
+	mux.HandleFunc("POST /api/transcode/preview", h.previewTranscode)
+	mux.HandleFunc("POST /api/transcode/jobs", h.createTranscodeJobs)
+	mux.HandleFunc("GET /api/transcode/jobs", h.listTranscodeJobs)
+	mux.HandleFunc("GET /api/transcode/batches/{id}", h.getTranscodeBatch)
+	mux.HandleFunc("POST /api/transcode/jobs/{id}/cancel", h.cancelTranscodeJob)
 
 	// 兜底：/api 前缀返回 JSON 404，其余交给 SPA 静态资源。
 	// 用单一 "/" 模式分发，避免 net/http 报 “更具体路径 vs 更多方法” 的模式冲突。

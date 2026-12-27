@@ -25,7 +25,7 @@
 | Windows（x64）         | `iphoto-windows-amd64.zip`   |
 | Linux（x64）           | `iphoto-linux-amd64.tar.gz`  |
 
-发布包包含主程序 `iphoto`、辅助工具 `imeta` 和 `iphtool`，以及文档文件。前端已内嵌在 `iphoto` 中，运行时不需要安装 Go、Node 或 npm。
+发布包包含主程序 `iphoto`、辅助工具 `imeta` 和 `itkit`，以及文档文件。前端已内嵌在 `iphoto` 中，运行时不需要安装 Go、Node 或 npm。
 
 > 当前构建未做代码签名/公证。macOS 首次打开若被系统拦截，可右键选择「打开」，或执行 `xattr -d com.apple.quarantine ./iphoto`；Windows 若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
 
@@ -59,7 +59,7 @@ Windows 解压 `iphoto-windows-amd64.zip` 后，双击目录内的 `iphoto-windo
 打开「导入」页 → 填入本地照片目录的**绝对路径** → 扫描 → 开始导入。
 
 - 支持 `jpg`、`jpeg`、`png`、`gif`、`webp`、`bmp`、`tif`、`tiff`、`avif`、`heic`、`heif` 与 `mp4`。
-- 递归扫描子目录，跳过隐藏文件与符号链接；源文件只读。
+- 递归扫描子目录，跳过隐藏文件与符号链接；默认勾选“移动原文件”，同文件系统内成功导入后源路径不再存在，跨文件系统会拒绝并提示改用复制模式。取消勾选时源文件只读。
 - 支持按子目录导入相册：每个直属子目录创建同名普通相册；同名普通相册可合并，导入前会预检目录结构。
 - 按 SHA-256 去重：内容相同只保留一份，重复项可选择跳过或替换。
 - 不支持的文件会显式报告：总数、按后缀计数、最多 100 个明细，并生成 CSV。
@@ -69,10 +69,10 @@ Windows 解压 `iphoto-windows-amd64.zip` 后，双击目录内的 `iphoto-windo
 
 只需备份 `library/`；`runtime/` 可随时删除。备份时建议先关闭服务，或确保没有导入/同步任务在运行。
 
-也可以停止 iphoto 后使用 `iphtool backup` 增量复制：
+也可以停止 iphoto 后使用 `itkit backup` 增量复制：
 
 ```bash
-./iphtool --base-dir . backup --target /mnt/backup/library
+./itkit --base-dir . backup --target /mnt/backup/library
 ```
 
 `--target` 指向目标机器上的 `library/` 目录本身。备份会复制目标旧数据库清单中没有的新增原图，最后替换目标 `library.sqlite`；目标保持普通 `library/` 结构，可直接放回 iphoto 旁边启动。源端文件缺失、不可读或与数据库记录不一致时会告警并继续，暂时缺失的文件会在后续备份中重试。`--json` 可输出机器可读统计。
@@ -110,6 +110,9 @@ Windows 解压 `iphoto-windows-amd64.zip` 后，双击目录内的 `iphoto-windo
 - 384px 后台队列按需生成缩略图，按哈希命名并长期缓存。
 - GIF、静态 WebP、BMP、TIFF、AVIF、HEIC 可生成缩略图；动图 WebP 暂不生成。
 - MP4 由 ffmpeg 抽帧生成缩略图；未安装 ffmpeg 时显示「▶ 视频」占位。视频可在查看器内用原生 `<video>` 播放并支持 Range 拖动。
+- 视频详情显示主视频流的编码格式、实际码率和推荐码率。可按 AV1/H.264、高/低码率档转码，也可在图库多选后批量转码；转码保持原分辨率和帧率，结果作为继承标签/相册关系的新资产，原视频进入回收站。
+- 转码前每个任务检查一次同一文件系统上的可用空间，运行时不持续监控。目标码率可在前端手动修改并记住为全局默认值，任务提交时作为快照发送给后端。
+- 进入视频详情会按需生成 5×5（长视频）或按秒抽帧（短视频）的故事板；故事板只替换视频播放前的封面，不在详情侧栏展示。每帧直接定位取帧，不扫描全片。未安装 ffmpeg 或不足一秒时保留原封面。
 - TIFF 与 HEIC/HEIF 由服务端转成 2560px JPEG 预览；AVIF 由浏览器直接显示。
 - 缩略图、预览与详情尺寸会应用容器旋转；HEIC 图像序列按主图处理；解码器不支持的 HEVC 特性会拒绝解码并记为导入失败。
 
@@ -183,7 +186,7 @@ Token 以明文保存在 `library/library.sqlite` 的 `phone_devices.token`；`l
 
 ### 设置与运维
 
-- 设置页提供运行信息与备份说明、时间解析规则增删改/启停/正则测试、完整性校验（缺失/大小/哈希/孤儿文件）、导入历史清理、手动关闭服务。
+- 设置页提供运行信息、CPU/磁盘信息和备份说明、时间解析规则增删改/启停/正则测试、手动关闭服务。导入历史已移到导入页最下方，完整性与修复改由离线 `itkit verify` 提供。
 - `/api/health` 可查看版本、数据库 schema 版本、活动导入批次、ffmpeg 状态。
 - 日志位于 `runtime/logs/app.log`，按 10MB 滚动。
 
@@ -191,16 +194,16 @@ Token 以明文保存在 `library/library.sqlite` 的 `phone_devices.token`；`l
 
 2026-12-25 在一台 Debian 12 NAS（Intel Celeron 1007U 双核、3.7 GiB 内存、ext4）上，对一份生产库快照（105,035 条资产记录，其中 102,094 个可用资产、合计 26.94 GiB；2,941 个在回收站）做了只读统计，并汇总了两段接口访问日志：
 
-| 指标 | 结果 |
-| --- | --- |
-| 测试主机 | Debian 12，Intel Celeron 1007U（2 核），3.7 GiB 内存，ext4 |
-| 元数据 | 单个 SQLite 文件 89.8 MiB，`PRAGMA integrity_check` 通过；平均 896 B/条资产记录 |
-| 组织数据 | 1,465 个相册、103,329 条相册成员关系、101,857 个被相册引用的可用资产 |
-| 图库列表 `/api/assets` | 4 次：p50 539 ms，p95 932 ms，最大 932 ms |
-| 标签 `/api/tags` | 15 次：p50 217 ms，p95 535 ms |
-| 时间线月份 `/api/timeline/months` | 825 ms（1 次） |
-| 相册列表 / 浏览页相册 | 241 ms（1 次）/ 5 次 p50 82 ms，最大 167 ms |
-| 扩展日志样本 | 711 条请求、0 个 5xx、最大 932 ms（其中 650 条为缩略图请求） |
+| 指标                              | 结果                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------- |
+| 测试主机                          | Debian 12，Intel Celeron 1007U（2 核），3.7 GiB 内存，ext4                      |
+| 元数据                            | 单个 SQLite 文件 89.8 MiB，`PRAGMA integrity_check` 通过；平均 896 B/条资产记录 |
+| 组织数据                          | 1,465 个相册、103,329 条相册成员关系、101,857 个被相册引用的可用资产            |
+| 图库列表 `/api/assets`            | 4 次：p50 539 ms，p95 932 ms，最大 932 ms                                       |
+| 标签 `/api/tags`                  | 15 次：p50 217 ms，p95 535 ms                                                   |
+| 时间线月份 `/api/timeline/months` | 825 ms（1 次）                                                                  |
+| 相册列表 / 浏览页相册             | 241 ms（1 次）/ 5 次 p50 82 ms，最大 167 ms                                     |
+| 扩展日志样本                      | 711 条请求、0 个 5xx、最大 932 ms（其中 650 条为缩略图请求）                    |
 
 扩展样本取自 2026-12-25 13:00:03–13:00:44（+08:00）的 711 条 API 日志；其中 577 条是缩略图未就绪时的 404（0 ms 级快速返回），整体 p50/p95 会被这类请求拉低，判断页面接口请看分路由数据。耗时来自日志字段 `dur_ms`（服务端处理耗时），此前另有一段 24 条日志的小样本。两段均为页面浏览采样，不是压测结论或 SLA。数据口径、完整分路由表、日志统计 / 数据库统计 / 主机信息采集脚本（`scripts/perf/`）和脱敏说明见 [docs/08-large-library-performance.md](./docs/08-large-library-performance.md)。
 
@@ -215,7 +218,7 @@ git push origin v0.1.0
 
 发布产物与「快速开始」中的平台文件一致。归档顶层目录与归档同名（不带扩展名），目录内并排放置：
 
-- `iphoto`、`imeta`、`iphtool`（Windows 均带 `.exe`）；
+- `iphoto`、`imeta`、`itkit`（Windows 均带 `.exe`）；
 - `README.md`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`logo.png`。
 
 说明：
@@ -259,16 +262,17 @@ make dev-web               # http://127.0.0.1:5173（/api 代理到后端）
 
 ### 常用命令
 
-| 命令                                                     | 说明                                   |
-| -------------------------------------------------------- | -------------------------------------- |
-| `make build` / `make run`                                | 构建单二进制 / 构建并运行              |
-| `make dev-backend` / `make dev-web`                      | 分离开发模式                           |
-| `make typecheck` / `make test` / `make vet` / `make fmt` | 质量检查                               |
-| `make verify`                                            | 一键环境自检（构建 + 启动 + 健康检查） |
-| `make imeta`                                             | 构建图片元数据查看工具 `bin/imeta`     |
-| `make iphtool`                                           | 构建本地维护工具 `bin/iphtool`         |
-| `make release`                                           | 构建并归档三平台发布包到 `dist/`       |
-| `make clean` / `make clean-cache`                        | 清理产物 / 清理工具链缓存              |
+| 命令                                                     | 说明                                               |
+| -------------------------------------------------------- | -------------------------------------------------- |
+| `make build` / `make run`                                | 构建单二进制 / 构建并运行                          |
+| `make dev-backend` / `make dev-web`                      | 分离开发模式                                       |
+| `make typecheck` / `make test` / `make vet` / `make fmt` | 质量检查                                           |
+| `make verify`                                            | 一键环境自检（构建 + 启动 + 健康检查）             |
+| `make imeta`                                             | 构建图片元数据查看工具 `bin/imeta`                 |
+| `make itkit`                                             | 构建本地维护工具 `bin/itkit`                       |
+| `make release`                                           | 构建并归档三平台发布包到 `dist/`                   |
+| `make release-unpacked`                                  | 构建三平台可执行文件到 `dist/<平台-架构>/`，不压缩 |
+| `make clean` / `make clean-cache`                        | 清理产物 / 清理工具链缓存                          |
 
 
 
@@ -285,12 +289,13 @@ iphoto/
 ├── docs/06-browse-ux-and-maintenance-cli.md # 浏览交互优化与本地维护 CLI
 ├── docs/07-album-pagination-and-incremental-backup.md # 相册列表分页与增量备份
 ├── docs/08-large-library-performance.md # 10 万+ 图库性能数据、口径与脱敏
+├── docs/09-import-maintenance-and-video-operations.md # 移动导入、itkit 修复、转码与故事板方案
 ├── ENVIRONMENT.md             # 环境、权限与验证记录
 ├── Makefile                   # 构建/运行/自检/发布入口
 ├── logo.png                   # README、网页 favicon 与导航品牌图标的源文件
 ├── cmd/app/main.go            # 启动：目录 → 日志 → DB → 修复 → HTTP
 ├── cmd/imeta/main.go          # 独立元数据查看 CLI（构建产物 bin/imeta）
-├── cmd/iphtool/main.go        # 本地维护 CLI（构建产物 bin/iphtool）
+├── cmd/itkit/main.go        # 本地维护 CLI（构建产物 bin/itkit）
 ├── internal/
 │   ├── config/                # 端口、目录常量与路径解析
 │   ├── logging/               # slog + 按大小滚动
@@ -333,26 +338,25 @@ make imeta
 - 退出码：`0` 全部成功；`1` 有文件解析失败；`2` 参数错误。
 - 查看器内按 `E` 也可打开同样的元数据报告；当前仅 PNG/JPEG 支持。
 
-## 附：本地维护工具 iphtool
+## 附：本地维护工具 itkit
 
-`iphtool` 读取与 iphoto 相同的 `library/` / `runtime/` 目录，提供低频维护指令，不提供常驻服务。需要先停止 iphoto，再构建并运行：
+`itkit` 是与 iphoto 配套的离线维护工具。它不启动服务、不监听端口，直接读写同一份
+`library/` 与 `runtime/`。发布包中会与主程序一起提供，也可以从源码构建。
 
-```bash
-make iphtool
-./bin/iphtool --base-dir . clean-history     # 预览终态导入历史，输入大写 Y 确认后清理
-./bin/iphtool --base-dir . clean-derived     # 预览失去资产记录的缩略图/预览图，输入大写 Y 确认后清理
-```
+主要功能：
 
-发布包内 `iphtool` 与 `iphoto` 位于同一目录，解压后可直接运行 `./iphtool ...`（Windows 为 `iphtool.exe`）。
+- **清理管理数据**：清理指定范围内的导入历史，以及已经失去资产引用的缩略图、预览图等派生缓存。
+- **完整性检查与修复**：核对数据库记录和实际原图，处理缺失文件、技术信息漂移、内容变化和孤儿文件，并在保留用户关联的前提下修复。
+- **增量备份**：把 `library/` 复制到另一位置，保持目标可以直接作为图库使用；不会迁移 `runtime/` 中的可重建数据。
+- **补齐故事板**：为历史视频批量生成仍然缺少的详情封面故事板，不需要逐个进入页面触发。
 
-- `clean-history` 与 `clean-derived` 都会先列出预览；只有输入大写 `Y` 才执行，其它输入取消。
-- 全局选项写在命令名之前：`--base-dir DIR` 指定数据基准目录，`--json` 输出最终 JSON 报告；`clean-history --older-than 30d` 只清理更早的批次。
-- `clean-history` 只清理 `done/failed/cancelled/interrupted` 批次及其明细、相册分组，跳过 `running`；资产、相册、手机同步账本不会被删除。
-- `clean-derived` 以数据库 `assets` 的 hash 为准，只删除没有任何资产记录对应的缩略图/预览图；未知文件与符号链接不动。
-- 增量备份命令见「备份与迁移」。
+注意事项：
 
-## 技术细节
-
+- 涉及数据库或文件改动的操作必须先停止 iphoto。工具会使用数据目录锁，避免与正在运行的服务同时写入。
+- 会修改数据的操作先给出预览或计划，再要求明确确认；不能把报告输出当作已经执行了修复。
+- 修复和清理面向本地维护，不是常规浏览功能。执行前应了解影响，重要数据仍应先按「备份与迁移」保留独立备份。
+- 备份目标由 `itkit` 独占写入，不应同时让另一台 iphoto 或同步程序使用目标目录。
+- 命令列表和现场选项以 `itkit --help` 为准。
 
 
 ## 许可

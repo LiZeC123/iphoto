@@ -8,9 +8,12 @@ import { assetsApi } from '@/api/assets'
 import { hiddenApi } from '@/api/hidden'
 import { errorMessage } from '@/api/settings'
 import { tagsApi } from '@/api/tags'
+import { transcodeApi } from '@/api/transcode'
+import type { StoryboardStatus, TranscodeJob } from '@/api/transcode'
 import type { Asset } from '@/api/types'
 import MetadataOverlay from '@/components/MetadataOverlay.vue'
 import TagSelector from '@/components/TagSelector.vue'
+import TranscodeDialog from '@/components/TranscodeDialog.vue'
 import { formatBytes, formatDate } from '@/utils/format'
 import { isVideoAsset, needsDisplayProxy } from '@/utils/media'
 
@@ -38,6 +41,7 @@ const emit = defineEmits<{
   'slide-ready': [index: number]
   /** PhotoSwipe 顶部工具栏/界面层的显示状态变化。 */
   'ui-visible-change': [visible: boolean]
+  changed: []
 }>()
 
 const currentIndex = ref(0)
@@ -58,6 +62,16 @@ const tagsBusy = ref(false)
 const pendingIndex = ref<number | null>(null)
 // 元数据覆盖层：按 E 打开，独立于 PhotoSwipe 的图片显示层。
 const metadataOpen = ref(false)
+const transcodeOpen = ref(false)
+const videoCodec = ref('')
+const videoBitRate = ref(0)
+const storyboards = ref<Record<string, StoryboardStatus>>({})
+const storyboardInflight = new Set<string>()
+const storyboardTimers = new Map<string, number>()
+const currentTranscodeJob = ref<TranscodeJob | null>(null)
+let transcodePollTimer: number | undefined
+let posterObserver: MutationObserver | null = null
+let videoDetailSeq = 0
 
 let pswp: PhotoSwipe | null = null
 // 程序内部重建查看器（如删除后切到下一张）时抑制 close 事件，避免父组件误关。
@@ -69,6 +83,9 @@ let slideReadyAnnounced = false
 
 const current = computed<Asset | null>(() => props.assets[currentIndex.value] ?? null)
 const isCurrentVideo = computed(() => isVideoAsset(current.value))
+const currentStoryboard = computed<StoryboardStatus | undefined>(() =>
+  current.value ? storyboards.value[current.value.hash] : undefined,
+)
 const isHiddenMode = computed(() => props.mode === 'hidden')
 const dimensions = computed(() => {
   const asset = current.value
@@ -100,7 +117,21 @@ watch(
     error.value = ''
     notice.value = ''
     assetTags.value = []
-    if (asset && !props.readOnly) void loadTags(asset.hash)
+    videoCodec.value = ''
+    videoBitRate.value = 0
+    currentTranscodeJob.value = null
+    clearTranscodePoll()
+    videoDetailSeq++
+    if (asset && !props.readOnly) {
+      void loadTags(asset.hash)
+    }
+    if (asset && isVideoAsset(asset)) {
+      if (!props.readOnly) void loadVideoDetails(asset.hash)
+      if (props.open) {
+        void loadStoryboard(asset.hash)
+        if (!props.readOnly) void loadTranscodeStatus(asset.hash)
+      }
+    }
   },
   { immediate: true },
 )
@@ -108,10 +139,121 @@ watch(
 async function loadTags(hash: string): Promise<void> {
   try {
     const detail = await assetsApi.get(hash)
-    if (current.value?.hash === hash) assetTags.value = detail.tags
+    if (current.value?.hash === hash) {
+      assetTags.value = detail.tags
+      if (detail.video) {
+        videoCodec.value = detail.video.video_codec
+        videoBitRate.value = detail.video.video_bit_rate
+      }
+    }
   } catch (err) {
     error.value = errorMessage(err)
   }
+}
+
+async function loadVideoDetails(hash: string): Promise<void> {
+  const seq = ++videoDetailSeq
+  try {
+    const quote = await transcodeApi.preview({ hashes: [hash], codec: '', tier: '', target_bit_rate: 0 })
+    if (seq !== videoDetailSeq || current.value?.hash !== hash) return
+    const item = quote.items[0]
+    if (item?.video_codec) videoCodec.value = item.video_codec
+    if (item?.actual_bit_rate) videoBitRate.value = item.actual_bit_rate
+  } catch {
+    // 转码能力不可用时仍可播放；码率显示为未知。
+  }
+}
+
+function applyStoryboardPosters(): void {
+  const root = pswp?.element
+  if (!root) return
+  root.querySelectorAll<HTMLVideoElement>('video.iphoto-video[data-asset-hash]').forEach((video) => {
+    const status = storyboards.value[video.dataset.assetHash ?? '']
+    if (status?.state === 'ready' && status.image_url) {
+      video.poster = status.image_url
+    }
+  })
+}
+
+async function loadStoryboard(hash: string): Promise<void> {
+  if (storyboardInflight.has(hash) || storyboards.value[hash]?.state === 'ready') return
+  storyboardInflight.add(hash)
+  try {
+    const result = await transcodeApi.storyboard(hash)
+    storyboards.value = { ...storyboards.value, [hash]: result }
+    if (result.state === 'ready') {
+      applyStoryboardPosters()
+    } else if (result.state === 'pending' && props.open) {
+      const timer = window.setTimeout(() => {
+        storyboardTimers.delete(hash)
+        void loadStoryboard(hash)
+      }, 1000)
+      storyboardTimers.set(hash, timer)
+    }
+  } catch {
+    storyboards.value = {
+      ...storyboards.value,
+      [hash]: { state: 'failed', message: '故事板状态读取失败，切换视频后可重试' },
+    }
+  } finally {
+    storyboardInflight.delete(hash)
+  }
+}
+
+function clearTranscodePoll(): void {
+  if (transcodePollTimer) window.clearTimeout(transcodePollTimer)
+  transcodePollTimer = undefined
+}
+
+async function loadTranscodeStatus(hash: string): Promise<void> {
+  clearTranscodePoll()
+  try {
+    const result = await transcodeApi.forAsset(hash)
+    if (current.value?.hash !== hash) return
+    const jobs = (result.batch?.jobs ?? []).filter((job) => job.asset_hash === hash)
+    currentTranscodeJob.value = jobs.length ? jobs[jobs.length - 1] : null
+    const status = currentTranscodeJob.value?.status
+    if (
+      status &&
+      ['queued', 'running', 'verifying', 'committing'].includes(status) &&
+      props.open
+    ) {
+      transcodePollTimer = window.setTimeout(() => void loadTranscodeStatus(hash), 1200)
+    }
+  } catch {
+    // 状态读取失败不影响视频播放；不把临时网络错误伪装成转码失败。
+  }
+}
+
+function transcodeStatusText(job: TranscodeJob): string {
+  switch (job.status) {
+    case 'queued': return '排队中'
+    case 'running': return `转码中 ${job.progress}%`
+    case 'verifying': return '正在校验产物'
+    case 'committing': return '正在提交结果'
+    case 'done': return '已完成'
+    case 'failed': return '失败'
+    case 'cancelled': return '已取消'
+    case 'interrupted': return '已中断'
+    case 'blocked': return '未开始（空间不足）'
+  }
+}
+
+function formatBitRate(bps: number): string {
+  if (!bps) return '未知'
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(2)} Mbps`
+  return `${Math.round(bps / 1000)} kbps`
+}
+
+function onTranscodeCompleted(): void {
+  transcodeOpen.value = false
+  emit('changed')
+  emit('close')
+}
+
+function onTranscodeStarted(): void {
+  const hash = current.value?.hash
+  if (hash) void loadTranscodeStatus(hash)
 }
 
 // 标签改动即时生效：只发送增删差异。
@@ -138,6 +280,11 @@ watch(
   (open) => {
     if (open) {
       openViewer()
+      const asset = current.value
+      if (asset && isVideoAsset(asset)) {
+        void loadStoryboard(asset.hash)
+        if (!props.readOnly) void loadTranscodeStatus(asset.hash)
+      }
     } else {
       metadataOpen.value = false
       // 用户主动关闭时 PhotoSwipe 已经在 close 流程中，不能再 destroy 一次；
@@ -243,6 +390,7 @@ function openViewer(index = props.startIndex): void {
   })
   instance.on('loadComplete', (event) => {
     if (pswp !== instance || event.slide !== instance.currSlide) return
+    applyStoryboardPosters()
     queueMicrotask(() => announceSlideReady(instance))
   })
   instance.on('close', () => {
@@ -253,6 +401,13 @@ function openViewer(index = props.startIndex): void {
     if (pswp === instance) pswp = null
   })
   instance.init()
+  posterObserver?.disconnect()
+  if (instance.element) {
+    // PhotoSwipe 可能在异步动画/加载后才把 <video> 插入 DOM。节点一出现就
+    // 重新应用已就绪的故事板封面，不能只依赖固定延时。
+    posterObserver = new MutationObserver(() => applyStoryboardPosters())
+    posterObserver.observe(instance.element, { childList: true, subtree: true })
+  }
   syncVideoMode()
 }
 
@@ -326,9 +481,12 @@ function slideSize(asset: Asset): { width: number; height: number } {
 // 视频 slide 的 HTML：hash 是十六进制，URL 由它拼成，无需转义。
 function videoSlideHTML(asset: Asset): string {
   const src = assetsApi.fileUrl(asset.hash)
-  const poster = assetsApi.thumbUrl(asset.hash)
+  const status = storyboards.value[asset.hash]
+  const poster = status?.state === 'ready' && status.image_url
+    ? status.image_url
+    : assetsApi.thumbUrl(asset.hash)
   return (
-    '<video class="iphoto-video" controls playsinline preload="metadata"' +
+    `<video class="iphoto-video" data-asset-hash="${asset.hash}" controls playsinline preload="metadata"` +
     ` src="${src}" poster="${poster}"></video>`
   )
 }
@@ -368,9 +526,13 @@ function syncVideoMode(): void {
   pswp.options.arrowKeys = !video
   if (video) {
     captureActiveVideo()
+    applyStoryboardPosters()
     // 首次打开时 content 可能还没挂到 DOM，稍后再捕获一次。
     window.setTimeout(() => {
-      if (pswp && isCurrentVideo.value) captureActiveVideo()
+      if (pswp && isCurrentVideo.value) {
+        captureActiveVideo()
+        applyStoryboardPosters()
+      }
     }, 150)
   } else {
     pauseActiveVideo()
@@ -380,6 +542,11 @@ function syncVideoMode(): void {
 function destroy(): void {
   metadataOpen.value = false
   pauseAllVideos()
+  clearTranscodePoll()
+  posterObserver?.disconnect()
+  posterObserver = null
+  storyboardTimers.forEach((timer) => window.clearTimeout(timer))
+  storyboardTimers.clear()
   if (!pswp) return
   const instance = pswp
   pswp = null
@@ -625,7 +792,25 @@ onBeforeUnmount(destroy)
 
       <div v-if="panelOpen && current" class="panel-body">
         <h3 :title="current.original_name">{{ current.original_name }}</h3>
-
+        <p
+          v-if="isCurrentVideo && currentStoryboard?.state === 'pending'"
+          class="hint dim"
+        >
+          故事板生成中…
+        </p>
+        <p
+          v-else-if="isCurrentVideo && (currentStoryboard?.state === 'failed' || currentStoryboard?.state === 'unavailable')"
+          class="hint dim"
+        >
+          {{
+            currentStoryboard.message ||
+            (currentStoryboard.state === 'failed' ? '故事板生成失败' : '该视频暂不支持故事板')
+          }}
+        </p>
+        <p v-if="isCurrentVideo && currentTranscodeJob" class="hint dim transcode-status">
+          转码：{{ transcodeStatusText(currentTranscodeJob) }}
+          <template v-if="currentTranscodeJob.error">— {{ currentTranscodeJob.error }}</template>
+        </p>
         <dl class="kv">
           <dt>类型</dt>
           <dd>{{ isCurrentVideo ? '视频' : '图片' }}</dd>
@@ -639,6 +824,12 @@ onBeforeUnmount(destroy)
           <dd>{{ current.taken_at_source ?? '—' }}</dd>
           <dt>路径</dt>
           <dd class="mono break">{{ current.rel_path }}</dd>
+          <template v-if="isCurrentVideo">
+            <dt>编码格式</dt>
+            <dd>{{ videoCodec || '未知' }}</dd>
+            <dt>视频码率</dt>
+            <dd>{{ formatBitRate(videoBitRate) }}</dd>
+          </template>
         </dl>
 
         <label class="field">
@@ -708,6 +899,14 @@ onBeforeUnmount(destroy)
           <button class="btn btn-sm" type="button" @click="metadataOpen = true">
             元数据（E）
           </button>
+          <button
+            v-if="isCurrentVideo && !isHiddenMode"
+            class="btn btn-sm"
+            type="button"
+            @click="transcodeOpen = true"
+          >
+            转码
+          </button>
           <button class="btn btn-sm" type="button" :disabled="revealing" @click="reveal">
             {{ revealing ? '打开中…' : '在文件浏览器中显示' }}
           </button>
@@ -730,6 +929,14 @@ onBeforeUnmount(destroy)
   </Teleport>
 
   <MetadataOverlay v-if="!readOnly" :open="metadataOpen" :asset="current" @close="metadataOpen = false" />
+  <TranscodeDialog
+    v-if="!readOnly && !isHiddenMode"
+    :open="transcodeOpen"
+    :hashes="current ? [current.hash] : []"
+    @close="transcodeOpen = false"
+    @completed="onTranscodeCompleted"
+    @started="onTranscodeStarted"
+  />
 </template>
 
 <style scoped>
@@ -749,6 +956,7 @@ onBeforeUnmount(destroy)
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(10px);
 }
+
 
 .viewer-panel.collapsed {
   width: auto;
@@ -875,7 +1083,7 @@ onBeforeUnmount(destroy)
     max-height: calc(62dvh - 58px);
   }
 
-  .viewer-panel .toolbar .btn {
+.viewer-panel .toolbar .btn {
     min-height: 40px;
   }
 }

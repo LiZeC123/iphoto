@@ -18,6 +18,14 @@ export interface Asset {
 
 export interface AssetDetail extends Asset {
   tags: string[]
+  video?: {
+    duration_ms: number
+    video_codec: string
+    video_bit_rate: number
+    audio_bit_rate: number
+    width: number
+    height: number
+  }
 }
 
 export interface AssetPage {
@@ -223,25 +231,6 @@ export interface PhoneProbe {
   version: number
   images: PhoneKindStat
   videos: PhoneKindStat
-}
-
-export interface VerifyIssue {
-  hash: string
-  original_name: string
-  rel_path: string
-  size: number
-  problem?: string
-}
-
-export interface VerifyReport {
-  checked: number
-  missing: VerifyIssue[]
-  size_mismatch: VerifyIssue[]
-  hash_mismatch: VerifyIssue[]
-  orphans: string[]
-  marked_missing: number
-  hashed: number
-  duration_ms: number
 }
 
 /** internal/metadata.Report 的 JSON 形状；当前仅 PNG/JPEG 会产生该报告。 */

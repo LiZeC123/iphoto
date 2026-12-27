@@ -14,6 +14,7 @@ import (
 
 	"iphoto/internal/media"
 	"iphoto/internal/store"
+	"iphoto/internal/sysinfo"
 	"iphoto/internal/timeparse"
 )
 
@@ -135,9 +136,24 @@ func checkReadableDir(path string) error {
 // StartAlbums 以独立批次启动“每个直属子目录导入为同名普通相册”。
 // 结构与数据库中的同名冲突都在开始前检查，避免先导入文件再发现目标无法归集。
 func (m *Manager) StartAlbums(sourcePath string, tags []string) (int64, error) {
+	return m.StartAlbumsWithTransfer(sourcePath, tags, TransferCopy)
+}
+
+// StartAlbumsWithTransfer 启动按子目录导入相册，transfer 语义与普通本地导入一致。
+func (m *Manager) StartAlbumsWithTransfer(sourcePath string, tags []string, transfer string) (int64, error) {
+	transfer, err := normalizeTransfer(transfer)
+	if err != nil {
+		return 0, err
+	}
 	abs, err := filepath.Abs(sourcePath)
 	if err != nil {
 		return 0, err
+	}
+	if transfer == TransferMove && !sysinfo.SameFilesystem(abs, m.paths.Blobs) {
+		return 0, ErrCrossDevice
+	}
+	if transfer == TransferMove && (pathWithin(m.paths.Library, abs) || pathWithin(m.paths.Runtime, abs)) {
+		return 0, errors.New("移动导入的源目录不能位于图库或 runtime 内")
 	}
 	scan, err := ScanAlbumDirectories(abs)
 	if err != nil {
@@ -166,7 +182,7 @@ func (m *Manager) StartAlbums(sourcePath string, tags []string) (int64, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &run{startedAt: time.Now(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		status: "running", source: "local", tags: cleanTags(tags), mode: "albums"}
+		status: "running", source: "local", tags: cleanTags(tags), mode: "albums", transfer: transfer}
 	groupRows := make([]store.AlbumImportGroup, 0, len(scan.Groups))
 	for _, group := range scan.Groups {
 		groupRows = append(groupRows, store.AlbumImportGroup{Name: group.Name, SourcePath: group.SourcePath})
@@ -319,7 +335,7 @@ func (m *Manager) processAlbumFile(r *run, source string, rules []timeparse.Rule
 	}
 	res := m.ingest(r, source, name, hash, size, assetMeta{ModTime: stat.ModTime()}, dupAutoSkip,
 		func(relPath string) (int64, error) {
-			return CopyBlob(m.paths.Blobs, relPath, source)
+			return m.commitLocal(r, source, relPath)
 		}, rules)
 	if res.Hash == "" {
 		return ""

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrAlbumType 表示相册类型非法。
@@ -561,6 +562,9 @@ func (s *Store) CreateAlbum(ctx context.Context, name, typ string, description, 
 	if name == "" {
 		return Album{}, fmt.Errorf("相册名不能为空")
 	}
+	if utf8.RuneCountInString(name) > 100 {
+		return Album{}, fmt.Errorf("相册名最多 100 个字符")
+	}
 	if typ != "manual" && typ != "smart" {
 		return Album{}, ErrAlbumType
 	}
@@ -598,6 +602,9 @@ func (s *Store) UpdateAlbum(ctx context.Context, id int64, name, description, ru
 		trimmed := strings.TrimSpace(*name)
 		if trimmed == "" {
 			return Album{}, fmt.Errorf("相册名不能为空")
+		}
+		if utf8.RuneCountInString(trimmed) > 100 {
+			return Album{}, fmt.Errorf("相册名最多 100 个字符")
 		}
 		sets = append(sets, "name = ?")
 		args = append(args, trimmed)
