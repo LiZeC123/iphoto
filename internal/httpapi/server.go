@@ -95,6 +95,7 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("DELETE /api/albums/{id}/favorite", h.unfavoriteAlbum)
 
 	mux.HandleFunc("GET /api/browse/albums", h.browseAlbums)
+	mux.HandleFunc("GET /api/browse/images", h.browseImages)
 	mux.HandleFunc("POST /api/browse/albums/{id}/visit", h.visitAlbum)
 	mux.HandleFunc("GET /api/browse/albums/{id}/delete-impact", h.albumDeleteImpact)
 	mux.HandleFunc("DELETE /api/browse/albums/{id}", h.deleteBrowseAlbum)
@@ -200,6 +201,17 @@ func (h *handler) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(w, r, &body); err != nil {
 		h.fail(w, http.StatusBadRequest, "请求体需为 {\"key\":\"value\"} 字符串映射: "+err.Error())
 		return
+	}
+	if hasSlideshowSettings(body) {
+		existing, err := h.opts.Store.Settings(r.Context())
+		if err != nil {
+			h.fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := validateSlideshowSettingsUpdate(existing, body); err != nil {
+			h.fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if err := h.opts.Store.SetSettings(r.Context(), body); err != nil {
 		h.fail(w, http.StatusBadRequest, err.Error())

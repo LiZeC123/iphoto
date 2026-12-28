@@ -1,19 +1,32 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 
 import { albumsApi } from '@/api/albums'
 import { browseApi, type BrowseMode } from '@/api/browse'
-import { errorMessage } from '@/api/settings'
+import { errorMessage, settingsApi } from '@/api/settings'
 import type { Album, Asset } from '@/api/types'
 import AlbumCardActions from '@/components/AlbumCardActions.vue'
+import AssetGrid from '@/components/AssetGrid.vue'
 import AssetThumb from '@/components/AssetThumb.vue'
 import PageShell from '@/components/PageShell.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
 import { useViewerHistoryLayer } from '@/composables/useViewerHistoryLayer'
+import {
+  saveBrowseViewForDetail,
+  takeBrowseViewRestore,
+  type BrowseTab,
+} from '@/state/browseView'
 import { isVideoAsset } from '@/utils/media'
+import {
+  DEFAULT_SLIDESHOW_DELAYS,
+  readSlideshowDelays,
+  type SlideshowDelays,
+} from '@/utils/slideshowSettings'
 
 type SlideSpeed = 'fast' | 'slow'
 type ViewerHandle = { nextSlide: () => boolean; prevSlide: () => boolean }
+type ViewerContext = 'album' | 'discover'
 
 const MODES: { value: BrowseMode; label: string }[] = [
   { value: 'favorites', label: '我的收藏' },
@@ -21,14 +34,27 @@ const MODES: { value: BrowseMode; label: string }[] = [
   { value: 'random', label: '随便看看' },
   { value: 'recent', label: '最新相册' },
 ]
+const TABS: { value: BrowseTab; label: string }[] = [
+  ...MODES,
+  { value: 'discover', label: '发现图片' },
+  { value: 'search', label: '搜索相册' },
+]
 
+const router = useRouter()
+const activeTab = ref<BrowseTab>('recommended')
 const mode = ref<BrowseMode>('recommended')
 const queue = ref<Album[]>([])
 const cursor = ref('')
 const hasMore = ref(false)
+const listTotal = ref(0)
 const listLoading = ref(false)
 const listError = ref('')
 const listLoadFailed = ref(false)
+const searchInput = ref('')
+const searchQuery = ref('')
+const discoverAssets = ref<Asset[]>([])
+const discoverLoading = ref(false)
+const discoverError = ref('')
 const actionError = ref('')
 const notice = ref('')
 const menuAlbumId = ref<number | null>(null)
@@ -41,7 +67,9 @@ const viewerOpen = ref(false)
 const viewerIndex = ref(0)
 const viewerLoadedIndex = ref(-1)
 const viewerRef = ref<ViewerHandle | null>(null)
+const viewerContext = ref<ViewerContext>('album')
 const slideshow = ref<SlideSpeed | null>(null)
+const slideshowDelays = ref<SlideshowDelays>({ ...DEFAULT_SLIDESHOW_DELAYS })
 const slideshowPanelOpen = ref(false)
 const slideshowPanel = ref<HTMLElement | null>(null)
 const slideshowPointerInside = ref(false)
@@ -50,10 +78,12 @@ const deleteBusyId = ref<number | null>(null)
 
 let listGeneration = 0
 let viewerGeneration = 0
+let discoverGeneration = 0
 let slideTimer: ReturnType<typeof setTimeout> | undefined
 let slideshowPanelTimer: ReturnType<typeof setTimeout> | undefined
 let sentinelObserver: IntersectionObserver | undefined
 let activeLoad: Promise<void> | null = null
+let viewActive = true
 const SLIDESHOW_PANEL_IDLE_MS = 3000
 
 const currentAlbum = computed<Album | null>(() =>
@@ -61,11 +91,28 @@ const currentAlbum = computed<Album | null>(() =>
 )
 const currentAsset = computed<Asset | null>(() => assets.value[viewerIndex.value] ?? null)
 const hasPlayableImages = computed(() => assets.value.some((asset) => !isVideoAsset(asset)))
-const isInfiniteMode = computed(() => mode.value === 'favorites' || mode.value === 'recent')
-const canRefreshBatch = computed(() => mode.value === 'recommended' || mode.value === 'random')
-const emptyText = computed(() =>
-  mode.value === 'favorites' ? '还没有收藏的相册' : '还没有相册',
+const isSearchTab = computed(() => activeTab.value === 'search')
+const isDiscoverTab = computed(() => activeTab.value === 'discover')
+const isInfiniteMode = computed(
+  () =>
+    activeTab.value === 'favorites' ||
+    activeTab.value === 'recent' ||
+    activeTab.value === 'search',
 )
+const canRefreshBatch = computed(
+  () =>
+    activeTab.value === 'recommended' ||
+    activeTab.value === 'random' ||
+    activeTab.value === 'discover',
+)
+const refreshBusy = computed(() =>
+  isDiscoverTab.value ? discoverLoading.value : listLoading.value,
+)
+const emptyText = computed(() => {
+  if (activeTab.value === 'search') return '没有匹配的相册'
+  return activeTab.value === 'favorites' ? '还没有收藏的相册' : '还没有相册'
+})
+const showSearchEmpty = computed(() => isSearchTab.value && searchQuery.value === '')
 
 const viewerHistory = useViewerHistoryLayer(closeViewerFromSystemBack)
 
@@ -187,6 +234,7 @@ function removeAlbumFromQueue(albumID: number): number {
 }
 
 function loadPage(reset: boolean): Promise<void> {
+  if (isSearchTab.value && !searchQuery.value) return Promise.resolve()
   if (listLoading.value && activeLoad) return activeLoad
   const generation = ++listGeneration
   listLoading.value = true
@@ -194,12 +242,15 @@ function loadPage(reset: boolean): Promise<void> {
   listLoadFailed.value = false
   const task = (async () => {
     try {
-      const page = await browseApi.list(mode.value, reset ? '' : cursor.value)
+      const page = isSearchTab.value
+        ? await albumsApi.page(searchQuery.value, '', reset ? '' : cursor.value, 40)
+        : await browseApi.list(mode.value, reset ? '' : cursor.value)
       if (generation !== listGeneration) return
       if (reset) queue.value = []
       appendUnique(page.items)
       cursor.value = page.next_cursor ?? ''
       hasMore.value = Boolean(page.next_cursor)
+      listTotal.value = page.total
     } catch (err) {
       if (generation !== listGeneration) return
       listError.value = errorMessage(err)
@@ -215,21 +266,83 @@ function loadPage(reset: boolean): Promise<void> {
   return task
 }
 
-async function switchMode(next: BrowseMode): Promise<void> {
-  if (next === mode.value || deleteBusyId.value !== null) return
-  dismissViewer()
-  mode.value = next
+async function loadDiscover(): Promise<void> {
+  const generation = ++discoverGeneration
+  discoverLoading.value = true
+  discoverError.value = ''
+  try {
+    const page = await browseApi.images(40)
+    if (generation !== discoverGeneration) return
+    discoverAssets.value = page.items
+  } catch (err) {
+    if (generation !== discoverGeneration) return
+    discoverError.value = errorMessage(err)
+  } finally {
+    if (generation === discoverGeneration) discoverLoading.value = false
+  }
+}
+
+async function loadSlideshowSettings(): Promise<void> {
+  try {
+    slideshowDelays.value = readSlideshowDelays(await settingsApi.all())
+  } catch {
+    // 设置读取失败不能影响浏览；使用默认速度。
+    slideshowDelays.value = { ...DEFAULT_SLIDESHOW_DELAYS }
+  }
+}
+
+function resetAlbumList(): void {
   listGeneration++
   listLoading.value = false
   activeLoad = null
   listLoadFailed.value = false
+  listError.value = ''
   queue.value = []
   cursor.value = ''
   hasMore.value = false
+  listTotal.value = 0
   selectedIndex.value = -1
   assets.value = []
   menuAlbumId.value = null
+}
+
+async function switchTab(next: BrowseTab): Promise<void> {
+  if (next === activeTab.value || deleteBusyId.value !== null) return
+  dismissViewer()
+  resetAlbumList()
+  searchInput.value = ''
+  searchQuery.value = ''
+  discoverGeneration++
+  discoverAssets.value = []
+  discoverLoading.value = false
+  discoverError.value = ''
+  activeTab.value = next
+  if (next === 'discover') {
+    await loadDiscover()
+    return
+  }
+  if (next === 'search') return
+  mode.value = next
   await loadPage(true)
+}
+
+function submitSearch(): void {
+  const query = searchInput.value.trim()
+  searchInput.value = query
+  dismissViewer()
+  resetAlbumList()
+  searchQuery.value = query
+  if (!query) return
+  scrollBrowseToTop()
+  void loadPage(true)
+}
+
+function clearSearch(): void {
+  searchInput.value = ''
+  if (!searchQuery.value) return
+  dismissViewer()
+  resetAlbumList()
+  searchQuery.value = ''
 }
 
 async function loadAllAssets(albumID: number): Promise<Asset[]> {
@@ -267,6 +380,7 @@ async function openAlbum(
     notice.value = ''
   }
   selectedIndex.value = index
+  viewerContext.value = 'album'
   assets.value = []
   viewerIndex.value = 0
   openingAlbumId.value = album.id
@@ -298,6 +412,26 @@ async function openAlbum(
   }
 }
 
+/** 发现图片没有相册上下文：直接使用当前的 40 张作为查看器和幻灯片列表。 */
+function openDiscoverImage(index: number): void {
+  const item = discoverAssets.value[index]
+  if (!item) return
+  viewerGeneration++
+  clearSlideTimer()
+  closeSlideshowPanel()
+  stopSlideshow()
+  menuAlbumId.value = null
+  actionError.value = ''
+  notice.value = ''
+  selectedIndex.value = -1
+  viewerContext.value = 'discover'
+  assets.value = [...discoverAssets.value]
+  viewerIndex.value = index
+  viewerLoadedIndex.value = -1
+  viewerOpen.value = true
+  viewerHistory.open()
+}
+
 async function loadMore(): Promise<void> {
   if (
     deleteBusyId.value !== null ||
@@ -311,10 +445,11 @@ async function loadMore(): Promise<void> {
   await loadPage(false)
 }
 
-function retryLoadMore(): void {
-  if (listLoading.value || !hasMore.value) return
+function retryList(): void {
+  if (listLoading.value) return
   listLoadFailed.value = false
-  void loadPage(false)
+  listError.value = ''
+  void loadPage(queue.value.length === 0)
 }
 
 function scrollBrowseToTop(): void {
@@ -328,16 +463,12 @@ async function refreshBatch(): Promise<void> {
   if (deleteBusyId.value !== null) return
   scrollBrowseToTop()
   dismissViewer()
-  listGeneration++
-  listLoading.value = false
-  activeLoad = null
-  listLoadFailed.value = false
-  queue.value = []
-  cursor.value = ''
-  hasMore.value = false
-  selectedIndex.value = -1
-  assets.value = []
-  menuAlbumId.value = null
+  if (activeTab.value === 'discover') {
+    await loadDiscover()
+    return
+  }
+  if (activeTab.value !== 'recommended' && activeTab.value !== 'random') return
+  resetAlbumList()
   await loadPage(true)
 }
 
@@ -348,7 +479,7 @@ async function toggleFavorite(album: Album): Promise<void> {
   actionError.value = ''
   try {
     const updated = await albumsApi.favorite(album.id, !album.favorite)
-    if (mode.value === 'favorites' && !updated.favorite) {
+    if (activeTab.value === 'favorites' && !updated.favorite) {
       const wasSelected = currentAlbum.value?.id === album.id
       if (wasSelected && viewerOpen.value) dismissViewer()
       removeAlbumFromQueue(album.id)
@@ -403,6 +534,27 @@ async function deleteAlbum(album: Album): Promise<void> {
   }
 }
 
+function viewAlbumDetail(album: Album): void {
+  menuAlbumId.value = null
+  if (viewerOpen.value) dismissViewer()
+  const main = document.querySelector<HTMLElement>('.main')
+  saveBrowseViewForDetail({
+    activeTab: activeTab.value,
+    mode: mode.value,
+    queue: queue.value,
+    cursor: cursor.value,
+    hasMore: hasMore.value,
+    listTotal: listTotal.value,
+    searchInput: searchInput.value,
+    searchQuery: searchQuery.value,
+    discoverAssets: discoverAssets.value,
+    selectedIndex: selectedIndex.value,
+    mainScrollTop: main?.scrollTop ?? 0,
+    windowScrollY: window.scrollY,
+  })
+  void router.push({ name: 'album-detail', params: { id: album.id } })
+}
+
 function onViewerClose(): void {
   // 父页面主动隐藏查看器（例如幻灯片换相册重开）也会触发 PhotoViewer 的 close；
   // 此时 viewerOpen 已经是 false，不能重复关闭或误消费历史层。
@@ -433,7 +585,10 @@ function scheduleSlide(): void {
     slideTimer = setTimeout(() => void advanceSlideshow(), 10)
     return
   }
-  slideTimer = setTimeout(() => void advanceSlideshow(), slideshow.value === 'fast' ? 1000 : 2000)
+  slideTimer = setTimeout(
+    () => void advanceSlideshow(),
+    slideshow.value === 'fast' ? slideshowDelays.value.fastMs : slideshowDelays.value.slowMs,
+  )
 }
 
 function startSlideshow(speed: SlideSpeed): void {
@@ -476,11 +631,15 @@ async function advanceSlideshow(): Promise<void> {
     viewerRef.value?.nextSlide()
     return
   }
+  if (viewerContext.value === 'discover') {
+    stopSlideshow()
+    return
+  }
   await advanceToNextAlbum()
 }
 
 async function advanceToNextAlbum(): Promise<void> {
-  if (!slideshow.value) return
+  if (!slideshow.value || viewerContext.value === 'discover') return
   clearSlideTimer()
   let nextIndex = selectedIndex.value + 1
   while (slideshow.value) {
@@ -563,19 +722,68 @@ watch(
   { flush: 'post' },
 )
 
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()))
+}
+
+async function restoreScroll(snapshot: {
+  mainScrollTop: number
+  windowScrollY: number
+}): Promise<void> {
+  await nextTick()
+  await nextFrame()
+  if (!viewActive) return
+  const main = document.querySelector<HTMLElement>('.main')
+  if (main) main.scrollTop = snapshot.mainScrollTop
+  window.scrollTo({ left: window.scrollX, top: snapshot.windowScrollY, behavior: 'auto' })
+  await nextFrame()
+  if (!viewActive) return
+  const settledMain = document.querySelector<HTMLElement>('.main')
+  if (settledMain) settledMain.scrollTop = snapshot.mainScrollTop
+  window.scrollTo({ left: window.scrollX, top: snapshot.windowScrollY, behavior: 'auto' })
+}
+
+async function initialize(): Promise<void> {
+  const snapshot = takeBrowseViewRestore()
+  if (!snapshot) {
+    await loadPage(true)
+    return
+  }
+  activeTab.value = snapshot.activeTab
+  mode.value = snapshot.mode
+  queue.value = snapshot.queue
+  cursor.value = snapshot.cursor
+  hasMore.value = snapshot.hasMore
+  listTotal.value = snapshot.listTotal
+  searchInput.value = snapshot.searchInput
+  searchQuery.value = snapshot.searchQuery
+  discoverAssets.value = snapshot.discoverAssets
+  selectedIndex.value = snapshot.selectedIndex
+  listLoading.value = false
+  listLoadFailed.value = false
+  listError.value = ''
+  discoverLoading.value = false
+  discoverError.value = ''
+  await restoreScroll(snapshot)
+}
+
 onMounted(() => {
+  viewActive = true
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('click', onDocumentClick)
-  void loadPage(true)
+  void loadSlideshowSettings()
+  void initialize()
 })
 
 onBeforeUnmount(() => {
+  viewActive = false
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('click', onDocumentClick)
   clearSlideTimer()
   clearSlideshowPanelTimer()
   disconnectSentinelObserver()
   viewerGeneration++
+  discoverGeneration++
   listGeneration++
   activeLoad = null
 })
@@ -584,16 +792,16 @@ onBeforeUnmount(() => {
 <template>
   <PageShell title="浏览">
     <div class="browse-top">
-      <div class="browse-modes" role="tablist" aria-label="相册选择方式">
+      <div class="browse-modes" role="tablist" aria-label="浏览方式">
         <button
-          v-for="item in MODES"
+          v-for="item in TABS"
           :key="item.value"
           class="browse-mode"
-          :class="{ active: mode === item.value }"
+          :class="{ active: activeTab === item.value }"
           type="button"
           role="tab"
-          :aria-selected="mode === item.value"
-          @click="switchMode(item.value)"
+          :aria-selected="activeTab === item.value"
+          @click="switchTab(item.value)"
         >
           {{ item.label }}
         </button>
@@ -602,20 +810,62 @@ onBeforeUnmount(() => {
         v-if="canRefreshBatch"
         class="btn browse-refresh-top"
         type="button"
-        :disabled="listLoading"
+        :disabled="refreshBusy"
         @click="refreshBatch"
       >
         换一批
       </button>
     </div>
 
-    <div v-if="listError" class="banner error browse-list-error">
+    <form
+      v-if="isSearchTab"
+      class="browse-search"
+      role="search"
+      @submit.prevent="submitSearch"
+    >
+      <input
+        v-model="searchInput"
+        class="input grow"
+        type="search"
+        aria-label="搜索相册"
+        placeholder="搜索相册名或描述"
+        spellcheck="false"
+      />
+      <button class="btn btn-primary" type="submit" :disabled="listLoading">搜索</button>
+      <button
+        v-if="searchInput || searchQuery"
+        class="btn"
+        type="button"
+        @click="clearSearch"
+      >
+        清空
+      </button>
+    </form>
+    <p
+      v-if="isSearchTab && searchQuery && !listLoading && !listError"
+      class="hint browse-search-total"
+    >
+      共 {{ listTotal }} 个匹配相册
+    </p>
+
+    <div v-if="!isDiscoverTab && listError" class="banner error browse-list-error">
       <span>{{ listError }}</span>
       <button
-        v-if="isInfiniteMode && hasMore && !listLoading"
+        v-if="listLoadFailed && !listLoading"
         class="btn btn-sm"
         type="button"
-        @click="retryLoadMore"
+        @click="retryList"
+      >
+        重试
+      </button>
+    </div>
+    <div v-if="isDiscoverTab && discoverError" class="banner error browse-list-error">
+      <span>{{ discoverError }}</span>
+      <button
+        class="btn btn-sm"
+        type="button"
+        :disabled="discoverLoading"
+        @click="loadDiscover"
       >
         重试
       </button>
@@ -623,7 +873,49 @@ onBeforeUnmount(() => {
     <p v-if="actionError" class="banner error">{{ actionError }}</p>
     <p v-if="notice" class="banner">{{ notice }}</p>
 
-    <section class="browse-queue" aria-label="相册">
+    <section
+      v-if="isDiscoverTab"
+      class="browse-queue browse-discover"
+      aria-label="发现图片"
+    >
+      <AssetGrid
+        v-if="discoverAssets.length"
+        :items="discoverAssets"
+        @open="openDiscoverImage"
+      />
+      <div v-else-if="discoverLoading" class="empty">
+        <div>加载中…</div>
+      </div>
+      <div v-else-if="!discoverError" class="empty">
+        <div><strong>图库里还没有可发现的图片</strong></div>
+      </div>
+      <div v-if="discoverAssets.length && discoverLoading" class="browse-queue-footer">
+        <span class="dim">加载中…</span>
+      </div>
+      <button
+        v-if="canRefreshBatch"
+        class="btn browse-refresh-bottom"
+        type="button"
+        :disabled="refreshBusy"
+        @click="refreshBatch"
+      >
+        {{ refreshBusy ? '加载中…' : '换一批' }}
+      </button>
+    </section>
+
+    <section
+      v-else-if="isSearchTab && showSearchEmpty"
+      class="empty browse-search-empty"
+      aria-label="搜索相册"
+    >
+      <div><strong>输入关键词搜索相册</strong></div>
+    </section>
+
+    <section
+      v-else
+      class="browse-queue"
+      :aria-label="isSearchTab ? '相册搜索结果' : '相册'"
+    >
       <div v-if="queue.length" class="browse-grid">
         <article
           v-for="(album, index) in queue"
@@ -653,8 +945,10 @@ onBeforeUnmount(() => {
             :favorite-busy="favoriteBusyId === album.id"
             :delete-busy="deleteBusyId === album.id"
             :menu-open="menuAlbumId === album.id"
+            show-detail
             @favorite="toggleFavorite(album)"
             @toggle-menu="menuAlbumId = menuAlbumId === album.id ? null : album.id"
+            @view-detail="viewAlbumDetail(album)"
             @delete="deleteAlbum(album)"
           />
         </article>
@@ -663,12 +957,13 @@ onBeforeUnmount(() => {
       <div v-else-if="listLoading" class="empty">
         <div>加载中…</div>
       </div>
-      <div v-else class="empty">
+      <div v-else-if="!listError" class="empty">
         <div><strong>{{ emptyText }}</strong></div>
       </div>
 
       <div v-if="isInfiniteMode" class="browse-queue-footer">
         <span v-if="listLoading" class="dim">加载中…</span>
+        <span v-else-if="listLoadFailed && queue.length" class="dim">加载更多失败</span>
         <span v-else-if="!hasMore && queue.length" class="dim">已经到底了</span>
       </div>
       <div
@@ -681,10 +976,10 @@ onBeforeUnmount(() => {
         v-if="canRefreshBatch"
         class="btn browse-refresh-bottom"
         type="button"
-        :disabled="listLoading"
+        :disabled="refreshBusy"
         @click="refreshBatch"
       >
-        {{ listLoading ? '加载中…' : '换一批' }}
+        {{ refreshBusy ? '加载中…' : '换一批' }}
       </button>
     </section>
 
@@ -747,20 +1042,20 @@ onBeforeUnmount(() => {
                 class="viewer-slideshow-option"
                 :class="{ active: slideshow === 'fast' }"
                 :aria-pressed="slideshow === 'fast'"
-                aria-label="快速幻灯片，每张 1 秒"
+                aria-label="快速幻灯片"
                 @click.stop="setSlideshowSpeedFromPanel('fast')"
               >
-                快 1秒
+                快速
               </button>
               <button
                 type="button"
                 class="viewer-slideshow-option"
                 :class="{ active: slideshow === 'slow' }"
                 :aria-pressed="slideshow === 'slow'"
-                aria-label="慢速幻灯片，每张 2 秒"
+                aria-label="慢速幻灯片"
                 @click.stop="setSlideshowSpeedFromPanel('slow')"
               >
-                慢 2秒
+                慢速
               </button>
               <button
                 type="button"
@@ -775,18 +1070,18 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="viewer-slideshow-option"
-                aria-label="快速幻灯片，每张 1 秒"
+                aria-label="快速幻灯片"
                 @click.stop="startSlideshowFromPanel('fast')"
               >
-                快 1秒
+                快速
               </button>
               <button
                 type="button"
                 class="viewer-slideshow-option"
-                aria-label="慢速幻灯片，每张 2 秒"
+                aria-label="慢速幻灯片"
                 @click.stop="startSlideshowFromPanel('slow')"
               >
-                慢 2秒
+                慢速
               </button>
             </template>
           </div>
@@ -806,6 +1101,7 @@ onBeforeUnmount(() => {
 
 .browse-modes {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--border);
@@ -831,6 +1127,26 @@ onBeforeUnmount(() => {
 
 .browse-queue {
   margin-top: 16px;
+}
+
+.browse-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.browse-search-total {
+  margin: 8px 0 0;
+}
+
+.browse-search-empty {
+  margin-top: 28px;
+}
+
+.browse-discover :deep(.asset-grid) {
+  height: calc(100dvh - 260px);
 }
 
 .browse-grid {

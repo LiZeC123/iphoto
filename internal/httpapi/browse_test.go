@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -247,5 +248,52 @@ func TestBrowseRecentAlbumsOrderedByLeastRecentVisit(t *testing.T) {
 	}
 	if second.Total != 2 || second.NextCursor != "" {
 		t.Fatalf("second recent page total=%d cursor=%q", second.Total, second.NextCursor)
+	}
+}
+
+func TestBrowseImagesRandomLimitAndVisibility(t *testing.T) {
+	h, st, paths := newTestServer(t)
+	ctx := context.Background()
+	for i := 1; i <= 45; i++ {
+		hash := fmt.Sprintf("%064x", i)
+		seedAsset(t, st, paths, hash, fmt.Sprintf("image-%d.jpg", i), "image/jpeg", []byte{byte(i)})
+	}
+	video := fmt.Sprintf("%064x", 100)
+	seedAsset(t, st, paths, video, "video.mp4", "video/mp4", []byte("v"))
+	hidden := fmt.Sprintf("%064x", 101)
+	seedAsset(t, st, paths, hidden, "hidden.jpg", "image/jpeg", []byte("h"))
+	if err := st.SetAssetStatus(ctx, hidden, "hidden", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doJSONRequest(t, h, http.MethodGet, "/api/browse/images", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var page struct {
+		Items []store.Asset `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if len(page.Items) != 40 {
+		t.Fatalf("默认应返回 40 张，得到 %d", len(page.Items))
+	}
+	seen := map[string]bool{}
+	for _, item := range page.Items {
+		if item.Status != "ready" || strings.HasPrefix(item.Mime, "video/") {
+			t.Fatalf("返回了不可发现的资产: %+v", item)
+		}
+		if seen[item.Hash] {
+			t.Fatalf("同一批出现重复图片: %s", item.Hash)
+		}
+		seen[item.Hash] = true
+	}
+
+	for _, suffix := range []string{"?limit=0", "?limit=41", "?limit=abc"} {
+		rec = doJSONRequest(t, h, http.MethodGet, "/api/browse/images"+suffix, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400", suffix, rec.Code)
+		}
 	}
 }

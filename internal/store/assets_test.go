@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -239,5 +240,46 @@ func TestTimelineMonths(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("覆盖时间未参与聚合: %+v", months)
+	}
+}
+
+func TestListRandomReadyImages(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	addReady(t, s, hashOf('a'), "a.jpg", "", "2024-01-01T00:00:00", "ready")
+	addReady(t, s, hashOf('b'), "b.jpg", "", "2024-01-02T00:00:00", "ready")
+	addReady(t, s, hashOf('c'), "c.jpg", "", "2024-01-03T00:00:00", "ready")
+	addReady(t, s, hashOf('d'), "hidden.jpg", "", "2024-01-04T00:00:00", "hidden")
+	addReady(t, s, hashOf('e'), "video.mp4", "", "2024-01-05T00:00:00", "ready")
+	if _, err := s.db.ExecContext(ctx, `UPDATE assets SET mime = 'video/mp4' WHERE hash = ?`, hashOf('e')); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE assets SET mime = 'video/mp4' WHERE hash = ?`, hashOf('d')); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := s.ListRandomReadyImages(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].Hash == items[1].Hash {
+		t.Fatalf("应返回 2 张不重复图片: %+v", items)
+	}
+	items, err = s.ListRandomReadyImages(ctx, 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("只应返回 3 张 ready 图片，得到 %d", len(items))
+	}
+	seen := map[string]bool{}
+	for _, item := range items {
+		if item.Status != "ready" || strings.HasPrefix(item.Mime, "video/") {
+			t.Fatalf("随机图片包含不该返回的资产: %+v", item)
+		}
+		if seen[item.Hash] {
+			t.Fatalf("随机图片重复: %s", item.Hash)
+		}
+		seen[item.Hash] = true
 	}
 }

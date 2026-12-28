@@ -7,6 +7,14 @@ import { timeRulesApi } from '@/api/timeRules'
 import type { TimeRule } from '@/api/types'
 import PageShell from '@/components/PageShell.vue'
 import SystemResources from '@/components/SystemResources.vue'
+import {
+  DEFAULT_SLIDESHOW_DELAYS,
+  SLIDESHOW_FAST_KEY,
+  SLIDESHOW_SLOW_KEY,
+  readSlideshowDelays,
+  secondsInputToMs,
+  slideshowMsToSecondsInput,
+} from '@/utils/slideshowSettings'
 
 const health = ref<Health | null>(null)
 const rules = ref<TimeRule[]>([])
@@ -18,6 +26,12 @@ const testPattern = ref(`IMG_(?P<year>\\d{4})(?P<month>\\d{2})(?P<day>\\d{2})_(?
 const testFilename = ref('IMG_20230501_120000.jpg')
 const testResult = ref<{ matched: boolean; takenAt: string } | null>(null)
 const testError = ref('')
+
+const slideshowFast = ref(slideshowMsToSecondsInput(DEFAULT_SLIDESHOW_DELAYS.fastMs))
+const slideshowSlow = ref(slideshowMsToSecondsInput(DEFAULT_SLIDESHOW_DELAYS.slowMs))
+const slideshowError = ref('')
+const slideshowNotice = ref('')
+const slideshowSaving = ref(false)
 
 const busy = ref(false)
 const shuttingDown = ref(false)
@@ -37,6 +51,57 @@ async function loadRules(): Promise<void> {
   } catch (err) {
     error.value = errorMessage(err)
   }
+}
+
+async function loadSlideshowSettings(): Promise<void> {
+  try {
+    const settings = await settingsApi.all()
+    const delays = readSlideshowDelays(settings)
+    slideshowFast.value = slideshowMsToSecondsInput(delays.fastMs)
+    slideshowSlow.value = slideshowMsToSecondsInput(delays.slowMs)
+  } catch (err) {
+    slideshowError.value = errorMessage(err)
+  }
+}
+
+function slideshowValidationError(fastMs: number, slowMs: number): string {
+  if (fastMs >= slowMs) return '快速档必须小于慢速档'
+  return ''
+}
+
+async function saveSlideshowSettings(): Promise<void> {
+  slideshowError.value = ''
+  slideshowNotice.value = ''
+  const fastMs = secondsInputToMs(slideshowFast.value)
+  const slowMs = secondsInputToMs(slideshowSlow.value)
+  if (fastMs === null || slowMs === null) {
+    slideshowError.value = '快速档和慢速档都必须为 0.1–60.0 秒，且最多保留一位小数'
+    return
+  }
+  const validationError = slideshowValidationError(fastMs, slowMs)
+  if (validationError) {
+    slideshowError.value = validationError
+    return
+  }
+  slideshowSaving.value = true
+  try {
+    await settingsApi.update({
+      [SLIDESHOW_FAST_KEY]: String(fastMs),
+      [SLIDESHOW_SLOW_KEY]: String(slowMs),
+    })
+    slideshowNotice.value = '幻灯片速度已保存'
+  } catch (err) {
+    slideshowError.value = errorMessage(err)
+  } finally {
+    slideshowSaving.value = false
+  }
+}
+
+function resetSlideshowSettings(): void {
+  slideshowFast.value = slideshowMsToSecondsInput(DEFAULT_SLIDESHOW_DELAYS.fastMs)
+  slideshowSlow.value = slideshowMsToSecondsInput(DEFAULT_SLIDESHOW_DELAYS.slowMs)
+  slideshowError.value = ''
+  slideshowNotice.value = '已填入默认值，点击“保存”后生效'
 }
 
 async function addRule(): Promise<void> {
@@ -113,12 +178,12 @@ async function shutdownService(): Promise<void> {
 }
 
 onMounted(async () => {
-  await Promise.all([loadHealth(), loadRules()])
+  await Promise.all([loadHealth(), loadRules(), loadSlideshowSettings()])
 })
 </script>
 
 <template>
-  <PageShell title="设置" subtitle="运行信息与时间解析规则">
+  <PageShell title="设置" subtitle="运行信息、浏览与时间解析规则">
     <p v-if="error" class="banner error">{{ error }}</p>
     <p v-if="notice" class="banner">{{ notice }}</p>
 
@@ -148,6 +213,56 @@ onMounted(async () => {
       <p class="hint dim">
         备份：停止服务后整体复制 library/ 即可；runtime/（缩略图、预览图、回收站、日志、导出）不需要备份。端口与路径写死，不可在运行时修改。
       </p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>浏览幻灯片</h2></div>
+      <p class="hint slideshow-hint">
+        设置浏览页幻灯片快速、慢速两档每张图片的停留时间。范围为 0.1–60.0 秒，最小步长 0.1 秒，快速档必须小于慢速档。
+      </p>
+      <p v-if="slideshowError" class="banner error">{{ slideshowError }}</p>
+      <p v-if="slideshowNotice" class="banner">{{ slideshowNotice }}</p>
+      <div class="slideshow-form">
+        <label class="slideshow-field" for="slideshow-fast">
+          <span>快速档</span>
+          <input
+            id="slideshow-fast"
+            v-model="slideshowFast"
+            class="input slideshow-input"
+            type="number"
+            min="0.1"
+            max="60"
+            step="0.1"
+            inputmode="decimal"
+          />
+          <span class="dim">秒</span>
+        </label>
+        <label class="slideshow-field" for="slideshow-slow">
+          <span>慢速档</span>
+          <input
+            id="slideshow-slow"
+            v-model="slideshowSlow"
+            class="input slideshow-input"
+            type="number"
+            min="0.1"
+            max="60"
+            step="0.1"
+            inputmode="decimal"
+          />
+          <span class="dim">秒</span>
+        </label>
+        <div class="slideshow-actions">
+          <button
+            class="btn btn-primary"
+            type="button"
+            :disabled="slideshowSaving"
+            @click="saveSlideshowSettings"
+          >
+            {{ slideshowSaving ? '保存中…' : '保存' }}
+          </button>
+          <button class="btn" type="button" @click="resetSlideshowSettings">恢复默认</button>
+        </div>
+      </div>
     </section>
 
     <section class="panel">
@@ -254,6 +369,36 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
+}
+
+.slideshow-hint {
+  margin-top: 0;
+}
+
+.slideshow-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.slideshow-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.slideshow-input {
+  width: 92px;
+}
+
+.slideshow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .prio-input {

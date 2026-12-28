@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 import { handleAlbumRouteAfterEach } from '@/state/albumList'
+import { handleBrowseRouteAfterEach } from '@/state/browseView'
 import { ensureHealth } from '@/state/session'
 
 // 页面级懒加载（docs/01-requirements.md 12.2）。
@@ -35,6 +36,7 @@ const router = createRouter({
 
 router.afterEach((to) => {
   handleAlbumRouteAfterEach(to.name)
+  handleBrowseRouteAfterEach(to.name)
 })
 
 export default router

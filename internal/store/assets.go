@@ -219,6 +219,34 @@ func (s *Store) ListAssetsByStatus(ctx context.Context, status string) ([]Asset,
 	return out, rows.Err()
 }
 
+// ListRandomReadyImages 随机返回至多 limit 张普通浏览可见的图片（不含视频）。
+// 使用 SQLite 随机排序并 LIMIT，不在应用层加载全部资产；隐藏和回收站资产不参与。
+func (s *Store) ListRandomReadyImages(ctx context.Context, limit int) ([]Asset, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+assetColumns+`
+		FROM assets a
+		WHERE a.status = 'ready' AND a.mime NOT LIKE 'video/%'
+		ORDER BY RANDOM()
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("随机抽取图片: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]Asset, 0, limit)
+	for rows.Next() {
+		a, err := scanAsset(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // BackupAsset 是增量备份需要的原图文件描述。只有原图位于 library/blobs 的
 // ready/hidden 资产属于 library；回收站文件在 runtime/trash，不在此集合中。
 type BackupAsset struct {

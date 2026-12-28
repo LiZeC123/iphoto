@@ -394,13 +394,28 @@ onBeforeUnmount(clearTimer)
             <li v-for="issue in albumScan.issues" :key="issue">{{ issue }}</li>
           </ul>
         </div>
-        <div v-else class="album-preview-list">
+        <div
+          v-if="albumScan.warnings.length"
+          class="banner album-scan-warnings"
+          role="status"
+        >
+          <strong>以下子目录没有可导入的内容，将跳过且不创建相册：</strong>
+          <ul>
+            <li v-for="warning in albumScan.warnings" :key="warning">{{ warning }}</li>
+          </ul>
+        </div>
+        <div v-if="albumScan.total === 0 && !albumScan.issues.length" class="banner">
+          没有可导入的内容，无法开始导入。
+        </div>
+        <div v-if="albumScan.groups.length" class="album-preview-list">
           <div v-for="group in albumScan.groups" :key="group.source_path" class="album-preview-row">
             <div>
               <strong>{{ group.name }}</strong>
               <span class="dim">{{ group.source_path }}</span>
             </div>
-            <span>{{ group.file_count }} 张</span>
+            <span>
+              {{ group.file_count }} 张<template v-if="group.file_count === 0"> · 将跳过</template>
+            </span>
           </div>
         </div>
       </template>
@@ -417,7 +432,8 @@ onBeforeUnmount(clearTimer)
 
       <p v-if="importMode === 'albums'" class="hint dim">
         指定目录下只能有一层相册子目录：每个直属子目录导入为同名普通相册，子目录里直接放图片，不能再有下一级目录。
-        同名普通相册会自动合并；同名智能相册、多个同名普通相册、空目录或根目录直属文件会在导入前报错，整批不写入。
+        同名普通相册会自动合并；同名智能相册、多个同名普通相册、根目录直属文件或更深层目录会在导入前报错，整批不写入。
+        空目录或只有不支持文件的子目录只告警并跳过，不创建空相册；如果所有子目录都没有可导入内容，仍不能开始导入。
         图片仍按内容哈希去重，库内已有图片也会加入对应相册。标签只添加到本次新入库的文件。
       </p>
       <p v-else class="hint dim">
@@ -663,6 +679,18 @@ onBeforeUnmount(clearTimer)
 
 .import-history .actions-col {
   width: 150px;
+}
+
+.album-scan-warnings {
+  border-color: rgba(233, 180, 76, 0.4);
+  background: rgba(233, 180, 76, 0.12);
+  color: #f4d595;
+}
+
+.album-scan-warnings ul,
+.album-scan-issues ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
 }
 
 @media (max-width: 767px) {

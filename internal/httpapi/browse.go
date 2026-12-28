@@ -28,6 +28,25 @@ type browseAlbumPage struct {
 	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
+// browseImages 返回随机抽取的至多 40 张普通浏览可见图片。
+// 这是只读查询：不更新访问、收藏或导入数据。
+func (h *handler) browseImages(w http.ResponseWriter, r *http.Request) {
+	limit, err := intParam(r.URL.Query().Get("limit"), 40, 1, 40)
+	if err != nil {
+		h.fail(w, http.StatusBadRequest, "limit 需为 1–40")
+		return
+	}
+	items, err := h.opts.Store.ListRandomReadyImages(r.Context(), limit)
+	if err != nil {
+		h.fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []store.Asset{}
+	}
+	h.ok(w, map[string]any{"items": items})
+}
+
 func encodeBrowseCursor(album store.Album) string {
 	raw, _ := json.Marshal(browseCursor{CreatedAt: album.CreatedAt, ID: album.ID})
 	return base64.RawURLEncoding.EncodeToString(raw)

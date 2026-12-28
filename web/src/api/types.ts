@@ -108,6 +108,7 @@ export interface AlbumDirectoryScan {
   groups: AlbumDirectory[]
   total: number
   issues: string[]
+  warnings: string[]
 }
 
 export interface DuplicateItem {

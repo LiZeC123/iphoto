@@ -1,17 +1,22 @@
 <script setup lang="ts">
 import type { Album } from '@/api/types'
 
-defineProps<{
-  album: Album
-  favoriteBusy: boolean
-  deleteBusy: boolean
-  menuOpen: boolean
-}>()
+withDefaults(
+  defineProps<{
+    album: Album
+    favoriteBusy: boolean
+    deleteBusy: boolean
+    menuOpen: boolean
+    showDetail?: boolean
+  }>(),
+  { showDetail: false },
+)
 
 defineEmits<{
   favorite: []
   'toggle-menu': []
   rename: []
+  'view-detail': []
   delete: []
 }>()
 </script>
@@ -41,6 +46,15 @@ defineEmits<{
       ⋯
     </button>
     <div v-if="menuOpen" class="album-card-menu" role="menu" @click.stop>
+      <button
+        v-if="showDetail"
+        type="button"
+        role="menuitem"
+        :disabled="deleteBusy"
+        @click.stop="$emit('view-detail')"
+      >
+        查看详情
+      </button>
       <button
         type="button"
         role="menuitem"

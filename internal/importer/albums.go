@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -27,12 +28,14 @@ type AlbumDirectory struct {
 	Files       []string    `json:"-"`
 }
 
-// AlbumDirectoryScan 是目录相册导入的结构预检结果。Issues 非空时不允许开始导入。
+// AlbumDirectoryScan 是目录相册导入的结构预检结果。
+// Issues 非空时不允许开始导入；Warnings 只提示会被跳过的子目录，不阻止导入。
 type AlbumDirectoryScan struct {
-	Path   string           `json:"path"`
-	Groups []AlbumDirectory `json:"groups"`
-	Total  int              `json:"total"`
-	Issues []string         `json:"issues"`
+	Path     string           `json:"path"`
+	Groups   []AlbumDirectory `json:"groups"`
+	Total    int              `json:"total"`
+	Issues   []string         `json:"issues"`
+	Warnings []string         `json:"warnings"`
 }
 
 // ScanAlbumDirectories 只接受“根目录直属子目录，子目录内直接放图片”的一层结构。
@@ -54,7 +57,12 @@ func ScanAlbumDirectories(root string) (AlbumDirectoryScan, error) {
 	if err != nil {
 		return AlbumDirectoryScan{}, ErrNotDirectory
 	}
-	out := AlbumDirectoryScan{Path: abs, Groups: make([]AlbumDirectory, 0), Issues: make([]string, 0)}
+	out := AlbumDirectoryScan{
+		Path:     abs,
+		Groups:   make([]AlbumDirectory, 0),
+		Issues:   make([]string, 0),
+		Warnings: make([]string, 0),
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") {
@@ -110,7 +118,11 @@ func ScanAlbumDirectories(root string) (AlbumDirectoryScan, error) {
 			out.Issues = append(out.Issues, "存在更深层次目录："+name)
 		}
 		if group.FileCount == 0 {
-			out.Issues = append(out.Issues, "没有可导入的图片："+name)
+			warning := "没有可导入的图片，将跳过：" + name
+			if group.Unsupported.Total > 0 {
+				warning += fmt.Sprintf("（%d 个文件类型不支持）", group.Unsupported.Total)
+			}
+			out.Warnings = append(out.Warnings, warning)
 		}
 		out.Total += group.FileCount
 		out.Groups = append(out.Groups, group)
@@ -162,8 +174,14 @@ func (m *Manager) StartAlbumsWithTransfer(sourcePath string, tags []string, tran
 	if len(scan.Issues) > 0 {
 		return 0, errors.New(strings.Join(scan.Issues, "；"))
 	}
+	if scan.Total == 0 {
+		return 0, errors.New("没有可导入的内容")
+	}
 	names := make([]string, 0, len(scan.Groups))
 	for _, group := range scan.Groups {
+		if group.FileCount == 0 {
+			continue
+		}
 		names = append(names, group.Name)
 	}
 	if err := m.store.ValidateAlbumImportNames(context.Background(), names); err != nil {
@@ -185,6 +203,10 @@ func (m *Manager) StartAlbumsWithTransfer(sourcePath string, tags []string, tran
 		status: "running", source: "local", tags: cleanTags(tags), mode: "albums", transfer: transfer}
 	groupRows := make([]store.AlbumImportGroup, 0, len(scan.Groups))
 	for _, group := range scan.Groups {
+		// 空目录只告警并跳过：不创建分组，也不创建空相册。
+		if group.FileCount == 0 {
+			continue
+		}
 		groupRows = append(groupRows, store.AlbumImportGroup{Name: group.Name, SourcePath: group.SourcePath})
 	}
 	batch, err := m.store.CreateAlbumImportBatch(ctx, abs, r.startedAt.Format(store.TimeLayout), groupRows)
